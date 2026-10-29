@@ -10,6 +10,7 @@ use crate::labels::{
 };
 use crate::oci::{self, Client as Docker};
 use crate::store::{self, DocumentStore};
+use crate::util::reboot;
 
 use super::models::{
     App, Device, DeviceInfo, LocalVolume, Network, Release, Service, UNKNOWN_APP_UUID,
@@ -98,6 +99,8 @@ async fn read(
 
     // read the device name from the local store
     device.name = local_store.get("device_name").await?;
+
+    device.needs_reboot = reboot::is_required().await?;
 
     // Read the hostapp information from the local store and the engine
     #[cfg(feature = "balenahup")]
