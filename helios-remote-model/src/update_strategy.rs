@@ -1,32 +1,44 @@
-//! Validation of the `io.balena.update.strategy` service label
+//! Validation of the update strategy service labels
 
 use super::Service;
 
 const LABEL_UPDATE_STRATEGY: &str = "io.balena.update.strategy";
+const LABEL_HANDOVER_TIMEOUT: &str = "io.balena.update.handover-timeout";
 
-const UPDATE_STRATEGIES: [&str; 3] = [
+const UPDATE_STRATEGIES: [&str; 4] = [
     "download-then-kill",
     "kill-then-download",
     "delete-then-download",
+    "hand-over",
 ];
 
-/// Reject an unknown update strategy, rather than silently falling back to the
-/// default. Top level service labels take priority over the composition labels.
+/// The value of a service label. Top level service labels take priority over
+/// the composition labels.
+fn label<'a>(svc: &'a Service, name: &str) -> Option<&'a String> {
+    svc.labels
+        .get(name)
+        .or_else(|| svc.composition.labels.get(name))
+}
+
+/// Reject an unknown update strategy or an invalid handover timeout, rather than
+/// silently falling back to the default
 pub(crate) fn validate_update_strategy(svc_name: &str, svc: &Service) -> Result<(), String> {
-    let Some(strategy) = svc
-        .labels
-        .get(LABEL_UPDATE_STRATEGY)
-        .or_else(|| svc.composition.labels.get(LABEL_UPDATE_STRATEGY))
-    else {
-        return Ok(());
-    };
-    if UPDATE_STRATEGIES.contains(&strategy.as_str()) {
-        return Ok(());
+    if let Some(strategy) = label(svc, LABEL_UPDATE_STRATEGY)
+        && !UPDATE_STRATEGIES.contains(&strategy.as_str())
+    {
+        return Err(format!(
+            "service '{svc_name}' has unknown update strategy '{strategy}', expected one of {}",
+            UPDATE_STRATEGIES.join(", ")
+        ));
     }
-    Err(format!(
-        "service '{svc_name}' has unknown update strategy '{strategy}', expected one of {}",
-        UPDATE_STRATEGIES.join(", ")
-    ))
+    if let Some(timeout) = label(svc, LABEL_HANDOVER_TIMEOUT)
+        && !timeout.parse::<u64>().is_ok_and(|ms| ms > 0)
+    {
+        return Err(format!(
+            "service '{svc_name}' has invalid handover timeout '{timeout}', expected a positive number of milliseconds"
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -69,6 +81,33 @@ mod tests {
             assert!(
                 err.to_string()
                     .contains("service 'main' has unknown update strategy 'invalid'"),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn accepts_a_handover_timeout_in_milliseconds() {
+        let labels = json!({
+            "io.balena.update.strategy": "hand-over",
+            "io.balena.update.handover-timeout": "1500",
+        });
+        release_with(labels.clone(), json!({})).unwrap();
+        release_with(json!({}), labels).unwrap();
+    }
+
+    #[test]
+    fn rejects_an_invalid_handover_timeout() {
+        for value in ["0", "-1", "1.5", "invalid"] {
+            let labels = json!({
+                "io.balena.update.strategy": "hand-over",
+                "io.balena.update.handover-timeout": value,
+            });
+            let err = release_with(labels, json!({})).unwrap_err();
+            assert!(
+                err.to_string().contains(&format!(
+                    "service 'main' has invalid handover timeout '{value}'"
+                )),
                 "{err}"
             );
         }
