@@ -25,6 +25,10 @@ enum ServiceStatus {
     Stopping,
     Stopped,
     Dead,
+    /// A service running alongside another copy of it, while one hands over
+    /// to the other
+    #[serde(rename = "Handing over")]
+    HandingOver,
 }
 
 #[derive(Clone, Serialize, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -242,6 +246,22 @@ impl From<LocalState> for DeviceReport {
                 ..
             } = app;
             let release_is_unique = releases.len() == 1;
+
+            // running containers per service name, more than one meaning a
+            // handover is in progress
+            let mut running: HashMap<String, usize> = HashMap::new();
+            if !release_is_unique {
+                for (svc_name, svc) in releases.values().flat_map(|rel| rel.services.iter()) {
+                    if svc
+                        .oci
+                        .as_ref()
+                        .is_some_and(|c| c.status == LocalServiceStatus::Running)
+                    {
+                        *running.entry(svc_name.clone()).or_default() += 1;
+                    }
+                }
+            }
+
             for (rel_uuid, rel) in releases {
                 for (svc_name, svc) in rel.services {
                     let svc_img = if let ImageRef::Uri(img) = svc.image {
@@ -272,7 +292,14 @@ impl From<LocalState> for DeviceReport {
                                 }
                             }
                             Some(LocalServiceStatus::Created) => (ServiceStatus::Installed, None),
-                            Some(LocalServiceStatus::Running) => (ServiceStatus::Running, None),
+                            Some(LocalServiceStatus::Running) => {
+                                let status = if running.get(&svc_name).is_some_and(|n| *n > 1) {
+                                    ServiceStatus::HandingOver
+                                } else {
+                                    ServiceStatus::Running
+                                };
+                                (status, None)
+                            }
                             Some(LocalServiceStatus::Stopping) => (ServiceStatus::Stopping, None),
                             Some(LocalServiceStatus::Stopped(_)) => (ServiceStatus::Stopped, None),
                             Some(LocalServiceStatus::Dead) => (ServiceStatus::Dead, None),
@@ -597,6 +624,61 @@ mod tests {
                 .map(|svc| (&svc.status, svc.download_progress)),
             Some((&ServiceStatus::Downloading, Some(0))),
         );
+    }
+
+    #[test]
+    fn it_reports_both_sides_of_a_handover() {
+        let running = |name: &str, created: &str| {
+            json!({
+                "id": 1,
+                "image": "ubuntu",
+                "oci": { "name": name, "status": "running", "created": created },
+            })
+        };
+        let device = serde_json::from_value::<Device>(json!({
+            "uuid": "device-123",
+            "type": "generic-aarch64",
+            "images": { "ubuntu": { "oci_id": "sha256:abc", "download_progress": 100 } },
+            "apps": {
+                "my-app": {
+                    "id": 1,
+                    "releases": {
+                        "old-release": {
+                            "installed": true,
+                            "services": {
+                                "one": running("old-release_one", "2026-02-01T20:39:15+00:00"),
+                            }
+                        },
+                        "new-release": {
+                            "installed": true,
+                            "services": {
+                                "one": running("new-release_one", "2026-02-02T20:39:15+00:00"),
+                            }
+                        }
+                    }
+                }
+            },
+        }))
+        .unwrap();
+
+        let report = Report::from(LocalState {
+            authorized_apps: vec![Uuid::from("my-app")],
+            status: crate::state::UpdateStatus::ApplyingChanges,
+            device,
+        });
+
+        let status = |rel: &str| {
+            report
+                .0
+                .get("device-123")
+                .and_then(|device| device.apps.as_ref())
+                .and_then(|apps| apps.get(&Uuid::from("my-app")))
+                .and_then(|app| app.releases.get(&Uuid::from(rel)))
+                .and_then(|rel| rel.services.get("one"))
+                .map(|svc| &svc.status)
+        };
+        assert_eq!(status("old-release"), Some(&ServiceStatus::HandingOver));
+        assert_eq!(status("new-release"), Some(&ServiceStatus::HandingOver));
     }
 
     #[test]
