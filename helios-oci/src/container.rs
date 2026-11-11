@@ -9,8 +9,8 @@ use bollard::{
     container::LogOutput,
     exec::{CreateExecOptions, StartExecResults},
     models::{
-        ContainerCreateBody, MountBindOptions, MountBindOptionsPropagationEnum, MountTmpfsOptions,
-        MountType, MountVolumeOptions,
+        ContainerCreateBody, ContainerUpdateBody, MountBindOptions,
+        MountBindOptionsPropagationEnum, MountTmpfsOptions, MountType, MountVolumeOptions,
     },
     query_parameters::{
         CreateContainerOptions, DownloadFromContainerOptions, EventsOptions, ListContainersOptions,
@@ -234,6 +234,24 @@ impl<N: Namespace> Container<'_, N> {
             }) => Ok(()),
             Err(e) => Err(Error::from(e).context(format!("failed to stop container {name}"))),
         }
+    }
+
+    /// Clear the restart policy of the container, so the engine does not bring it
+    /// back after a reboot
+    pub async fn clear_restart_policy(&self, id: &str) -> Result<()> {
+        let config = ContainerUpdateBody {
+            restart_policy: Some(bollard::models::RestartPolicy {
+                name: Some(RestartPolicyNameEnum::NO),
+                maximum_retry_count: None,
+            }),
+            ..Default::default()
+        };
+        self.client
+            .inner()
+            .update_container(id, config)
+            .await
+            .map_err(Error::from)
+            .with_context(|| format!("failed to clear restart policy of container {id}"))
     }
 
     /// Rename the container with the given name
