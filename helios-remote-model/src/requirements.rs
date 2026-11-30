@@ -4,14 +4,42 @@
 //! capability. These are added as requirements to the service contract, so the release
 //! can be checked against the device before it is applied.
 
-use contrato::{Contract, Matcher, Requirement};
-use helios_util::contract::{CONTAINER_RUNTIME, slugify};
+use contrato::{Contract, Matcher, Requirement, VersionReq};
+use helios_util::contract::{CONTAINER_RUNTIME, DOCKER_API, slugify};
 use serde_json::json;
 
 use crate::service::{Service, ServiceComposition, ServiceContract};
 
 /// Contract type given to a service that declares no contract
 const SERVICE_CONTRACT: &str = "sw.container";
+
+// Minimum Docker API versions for compose properties, from the API version history
+// (https://docs.docker.com/reference/api/engine/version-history/). The Docker Engine release
+// that first serves each API version is from the API version matrix
+// (https://docs.docker.com/reference/api/engine/#api-version-matrix).
+
+/// Minimum Docker API version for `annotations` (`HostConfig.Annotations`), served since
+/// Docker Engine 24.0
+const ANNOTATIONS_API: &str = "1.43";
+
+/// Minimum Docker API version for `cgroup` (`HostConfig.CgroupnsMode`), served since
+/// Docker Engine 20.10
+const CGROUP_API: &str = "1.41";
+
+/// Minimum Docker API version for `healthcheck.start_interval`
+/// (`HealthConfig.StartInterval`), served since Docker Engine 25.0
+const HEALTHCHECK_START_INTERVAL_API: &str = "1.44";
+
+/// Minimum Docker API version for a per network `mac_address` (`EndpointSettings.MacAddress`),
+/// served since Docker Engine 25.0
+const NETWORK_MAC_ADDRESS_API: &str = "1.44";
+
+/// Requirement on a minimum Docker API version
+fn docker_api(min_version: &str) -> Requirement {
+    let version = VersionReq::semver(format!(">={min_version}"))
+        .expect("minimum API version should be a valid semver range");
+    Requirement::Match(Matcher::new(DOCKER_API).with_version(version))
+}
 
 /// The requirements implied by the composition
 fn composition_requirements(composition: &ServiceComposition) -> Vec<Requirement> {
@@ -20,6 +48,27 @@ fn composition_requirements(composition: &ServiceComposition) -> Vec<Requirement
         requirements.push(Requirement::Match(
             Matcher::new(CONTAINER_RUNTIME).with_slug(slugify(runtime)),
         ));
+    }
+    if !composition.annotations.is_empty() {
+        requirements.push(docker_api(ANNOTATIONS_API));
+    }
+    if composition.cgroup.is_some() {
+        requirements.push(docker_api(CGROUP_API));
+    }
+    if composition
+        .healthcheck
+        .as_ref()
+        .is_some_and(|hc| hc.start_interval.is_some())
+    {
+        requirements.push(docker_api(HEALTHCHECK_START_INTERVAL_API));
+    }
+    if composition
+        .networks
+        .values()
+        .flatten()
+        .any(|net| net.mac_address.is_some())
+    {
+        requirements.push(docker_api(NETWORK_MAC_ADDRESS_API));
     }
     requirements
 }
@@ -156,6 +205,114 @@ mod tests {
             )
             .unwrap();
         assert!(universe.satisfies_child_contract(contract, None));
+    }
+
+    fn api_requirements(release: &Release) -> Vec<&Matcher> {
+        contract(release)
+            .map(|c| {
+                c.contract
+                    .requirement_matchers_for_type(DOCKER_API)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn api(min_version: &str) -> Matcher {
+        Matcher::new(DOCKER_API)
+            .with_version(VersionReq::semver(format!(">={min_version}")).unwrap())
+    }
+
+    #[test]
+    fn composition_properties_require_a_docker_api_version() {
+        for (composition, version) in [
+            (json!({ "annotations": { "com.example": "a" } }), "1.43"),
+            (json!({ "cgroup": "host" }), "1.41"),
+            (
+                json!({ "healthcheck": { "test": ["CMD", "true"], "start_interval": "1s" } }),
+                "1.44",
+            ),
+            (
+                json!({ "networks": { "my-net": { "mac_address": "02:42:ac:11:65:43" } } }),
+                "1.44",
+            ),
+            (json!({ "mac_address": "02:42:ac:11:65:43" }), "1.44"),
+        ] {
+            let release: Release = serde_json::from_value(json!({
+                "services": {
+                    "my-service": { "id": 1, "image": "alpine:latest", "composition": composition }
+                },
+                "networks": { "my-net": {} }
+            }))
+            .unwrap();
+            assert_eq!(
+                api_requirements(&release),
+                [&api(version)],
+                "requirements for {composition}"
+            );
+        }
+    }
+
+    #[test]
+    fn unset_composition_properties_require_no_docker_api_version() {
+        for composition in [
+            json!({}),
+            json!({ "annotations": {} }),
+            json!({ "healthcheck": { "test": ["CMD", "true"], "interval": "1s" } }),
+            json!({ "networks": { "my-net": { "aliases": ["a"] } } }),
+        ] {
+            let release: Release = serde_json::from_value(json!({
+                "services": {
+                    "my-service": { "id": 1, "image": "alpine:latest", "composition": composition }
+                },
+                "networks": { "my-net": {} }
+            }))
+            .unwrap();
+            assert!(contract(&release).is_none(), "contract for {composition}");
+        }
+    }
+
+    #[test]
+    fn requires_every_docker_api_version_the_composition_needs() {
+        let release = release_with(json!({
+            "composition": {
+                "cgroup": "host",
+                "annotations": { "com.example": "a" },
+                "mac_address": "02:42:ac:11:65:43",
+                "healthcheck": { "test": ["CMD", "true"], "start_interval": "1s" }
+            }
+        }))
+        .unwrap();
+        // the two 1.44 requirements collapse into one
+        assert_eq!(
+            api_requirements(&release),
+            [&api("1.43"), &api("1.41"), &api("1.44")]
+        );
+    }
+
+    #[test]
+    fn the_docker_api_requirement_is_checked_as_a_version() {
+        let release = release_with(json!({
+            "composition": { "annotations": { "com.example": "a" } }
+        }))
+        .unwrap();
+        let contract = &contract(&release).unwrap().contract;
+        let device = |api_version: &str| {
+            let mut universe = contrato::Universe::new();
+            universe
+                .add_child(
+                    Contract::try_from(
+                        json!({ "type": DOCKER_API, "slug": "docker", "version": api_version }),
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+            universe
+        };
+        assert!(device("1.43").satisfies_child_contract(contract, None));
+        assert!(device("1.47").satisfies_child_contract(contract, None));
+        assert!(!device("1.41").satisfies_child_contract(contract, None));
+        // compared as versions, not as strings
+        assert!(!device("1.9").satisfies_child_contract(contract, None));
     }
 
     #[test]

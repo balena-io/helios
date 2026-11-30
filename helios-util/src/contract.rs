@@ -3,6 +3,10 @@
 /// Contract type of an OCI runtime, with the slugified runtime name as the slug
 pub const CONTAINER_RUNTIME: &str = "sw.oci-runtime";
 
+/// Contract type of the Docker API served by the container engine, with the API version as
+/// the contract version
+pub const DOCKER_API: &str = "sw.docker-api";
+
 /// Convert a name into a slug, e.g. `balenaOS` into `balena-os`
 ///
 /// Runs of characters a slug does not allow become a single `-`, which is
