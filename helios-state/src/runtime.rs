@@ -137,7 +137,7 @@ pub async fn prepare(
         system,
         supervisor_version.as_deref(),
         &initial_state.kind,
-        &oci.runtimes,
+        &oci,
     );
     #[cfg(not(feature = "balenahup"))]
     let contract = device_contract(
@@ -145,7 +145,7 @@ pub async fn prepare(
         system,
         supervisor_version.as_deref(),
         &initial_state.kind,
-        &oci.runtimes,
+        &oci,
     );
 
     let runtime = Runtime {

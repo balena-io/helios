@@ -11,9 +11,9 @@ use tracing::warn;
 
 use crate::common_types::{OperatingSystem, Uuid};
 use crate::models::AppTarget;
-use crate::oci::Runtime;
+use crate::oci;
 use crate::remote_model::ServiceContract as RemoteServiceContract;
-use crate::util::contract::{CONTAINER_RUNTIME, slugify};
+use crate::util::contract::{CONTAINER_RUNTIME, DOCKER_API, slugify};
 use crate::util::types::DeviceArch;
 
 /// A service contract, wrapped to make it usable on a state model
@@ -129,13 +129,14 @@ pub(crate) fn reject_unsatisfied_releases(
 /// Build the device contract from what is known about the device
 ///
 /// Supports `sw.os`, `sw.kernel`, `sw.l4t`, `sw.kernel-bsp`, `arch.sw`,
-/// `sw.supervisor`, `sw.application`, `hw.device-type` and `sw.oci-runtime` contract types.
+/// `sw.supervisor`, `sw.application`, `hw.device-type`, `sw.oci-runtime` and `sw.docker-api`
+/// contract types.
 pub(crate) fn device_contract(
     os: Option<&OperatingSystem>,
     system: (&str, &str, &str),
     supervisor_version: Option<&str>,
     device_type: &str,
-    runtimes: &[Runtime],
+    engine: &oci::Version,
 ) -> Universe {
     let mut universe = Universe::new();
 
@@ -173,13 +174,21 @@ pub(crate) fn device_contract(
         warn!("could not build the `hw.device-type` contract for '{device_type}': {e}");
     }
 
-    for runtime in runtimes {
+    for runtime in &engine.runtimes {
         if let Err(e) =
             runtime_contract(runtime).and_then(|contract| universe.add_child(contract).map(drop))
         {
             // services that require the runtime are then rejected as unmet
             warn!("could not build the `{CONTAINER_RUNTIME}` contract for '{runtime}': {e}");
         }
+    }
+
+    let api_version = &engine.api_version;
+    if let Err(e) =
+        docker_api_contract(api_version).and_then(|contract| universe.add_child(contract).map(drop))
+    {
+        // the device then fails to satisfy any `sw.docker-api` requirement
+        warn!("could not build the `{DOCKER_API}` contract for '{api_version}': {e}");
     }
 
     universe
@@ -247,6 +256,12 @@ fn runtime_contract(runtime: &str) -> Result<Contract, contrato::Error> {
     Contract::try_from(json!({ "type": CONTAINER_RUNTIME, "slug": slugify(runtime) }))
 }
 
+/// The contract describing the Docker API served by the engine, with the API version
+/// (e.g. `1.41`) as the version
+fn docker_api_contract(api_version: &str) -> Result<Contract, contrato::Error> {
+    Contract::try_from(json!({ "type": DOCKER_API, "slug": "docker", "version": api_version }))
+}
+
 fn os_contract(os: &OperatingSystem) -> Result<Contract, contrato::Error> {
     let mut raw = json!({
         "type": "sw.os",
@@ -292,7 +307,7 @@ mod tests {
             linux(),
             None,
             DEVICE_TYPE,
-            &[],
+            &engine(&[]),
         );
         let found = universe.find_children(&Matcher::new("sw.os"));
         assert_eq!(found.len(), 1);
@@ -302,8 +317,13 @@ mod tests {
 
     #[test]
     fn builds_the_os_contract_without_version() {
-        let universe =
-            device_contract(Some(&os("balenaOS", None)), linux(), None, DEVICE_TYPE, &[]);
+        let universe = device_contract(
+            Some(&os("balenaOS", None)),
+            linux(),
+            None,
+            DEVICE_TYPE,
+            &engine(&[]),
+        );
         let found = universe.find_children(&Matcher::new("sw.os"));
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].get_version(), None);
@@ -311,7 +331,7 @@ mod tests {
 
     #[test]
     fn leaves_the_contract_empty_without_os() {
-        let universe = device_contract(None, linux(), None, DEVICE_TYPE, &[]);
+        let universe = device_contract(None, linux(), None, DEVICE_TYPE, &engine(&[]));
         assert!(universe.find_children(&Matcher::new("sw.os")).is_empty());
     }
 
@@ -322,14 +342,14 @@ mod tests {
             linux(),
             None,
             DEVICE_TYPE,
-            &[]
+            &engine(&[])
         )));
         assert!(!has_os(&device_contract(
             Some(&os("  ", Some("1.0.0"))),
             linux(),
             None,
             DEVICE_TYPE,
-            &[]
+            &engine(&[])
         )));
     }
 
@@ -340,14 +360,14 @@ mod tests {
             linux(),
             None,
             DEVICE_TYPE,
-            &[]
+            &engine(&[])
         )));
         assert!(!has_os(&device_contract(
             Some(&os("!!!", Some("1.0.0"))),
             linux(),
             None,
             DEVICE_TYPE,
-            &[]
+            &engine(&[])
         )));
     }
 
@@ -358,7 +378,7 @@ mod tests {
             linux(),
             None,
             DEVICE_TYPE,
-            &[],
+            &engine(&[]),
         );
         let found = universe.find_children(&Matcher::new("sw.os"));
         assert_eq!(found[0].get_slug(), Some("debian-gnu-linux"));
@@ -371,7 +391,7 @@ mod tests {
             linux(),
             None,
             DEVICE_TYPE,
-            &[],
+            &engine(&[]),
         );
         let found = universe.find_children(&Matcher::new("sw.os"));
         assert_eq!(found[0].get_slug(), Some("os.v2+x"));
@@ -384,7 +404,7 @@ mod tests {
             linux(),
             None,
             DEVICE_TYPE,
-            &[],
+            &engine(&[]),
         );
         let found = universe.find_children(&Matcher::new("sw.os"));
         assert_eq!(found[0].get_version().as_deref(), Some("wheezy"));
@@ -397,7 +417,7 @@ mod tests {
             linux(),
             None,
             DEVICE_TYPE,
-            &[],
+            &engine(&[]),
         );
         let svc = service(json!([{ "type": "sw.os", "slug": "balena-os", "version": ">=6" }]));
         assert!(universe.satisfies_child_contract(&svc, Some(&["sw.os"])));
@@ -418,7 +438,13 @@ mod tests {
 
     #[test]
     fn the_contract_satisfies_architecture_requirements() {
-        let universe = device_contract(None, kernel("Linux", "5.15.148"), None, DEVICE_TYPE, &[]);
+        let universe = device_contract(
+            None,
+            kernel("Linux", "5.15.148"),
+            None,
+            DEVICE_TYPE,
+            &engine(&[]),
+        );
         let svc = service(json!([{ "type": "arch.sw", "slug": "amd64" }]));
         assert!(universe.satisfies_child_contract(&svc, Some(&["arch.sw"])));
 
@@ -433,7 +459,7 @@ mod tests {
             kernel("Linux", "5.15.148-yocto-standard"),
             None,
             DEVICE_TYPE,
-            &[],
+            &engine(&[]),
         );
         let found = universe.find_children(&Matcher::new("sw.kernel"));
         assert_eq!(found.len(), 1);
@@ -444,14 +470,26 @@ mod tests {
 
     #[test]
     fn slugifies_the_kernel_name() {
-        let universe = device_contract(None, kernel("Foo Kernel", "1.2.3"), None, DEVICE_TYPE, &[]);
+        let universe = device_contract(
+            None,
+            kernel("Foo Kernel", "1.2.3"),
+            None,
+            DEVICE_TYPE,
+            &engine(&[]),
+        );
         let found = universe.find_children(&Matcher::new("sw.kernel"));
         assert_eq!(found[0].get_slug(), Some("foo-kernel"));
     }
 
     #[test]
     fn omits_the_kernel_if_the_version_is_not_recognized() {
-        let universe = device_contract(None, kernel("Linux", "6.1"), None, DEVICE_TYPE, &[]);
+        let universe = device_contract(
+            None,
+            kernel("Linux", "6.1"),
+            None,
+            DEVICE_TYPE,
+            &engine(&[]),
+        );
         assert!(
             universe
                 .find_children(&Matcher::new("sw.kernel"))
@@ -466,7 +504,7 @@ mod tests {
             kernel("Linux", "5.15.148-yocto"),
             None,
             DEVICE_TYPE,
-            &[],
+            &engine(&[]),
         );
         let svc = service(json!([{ "type": "sw.kernel", "slug": "linux", "version": ">=5.10" }]));
         assert!(universe.satisfies_child_contract(&svc, Some(&["sw.kernel"])));
@@ -482,7 +520,7 @@ mod tests {
             kernel("Linux", "5.15.136-l4t-r36.4.3-tegra"),
             None,
             DEVICE_TYPE,
-            &[],
+            &engine(&[]),
         );
         let found = universe.find_children(&Matcher::new("sw.l4t"));
         assert_eq!(found.len(), 1);
@@ -502,7 +540,7 @@ mod tests {
             kernel("Linux", "4.9.140-l4t-r32.5-tegra"),
             None,
             DEVICE_TYPE,
-            &[],
+            &engine(&[]),
         );
         for ty in ["sw.l4t", "sw.kernel-bsp"] {
             let found = universe.find_children(&Matcher::new(ty));
@@ -517,7 +555,7 @@ mod tests {
             kernel("Linux", "5.15.136-l4t-r36.4.3"),
             None,
             DEVICE_TYPE,
-            &[],
+            &engine(&[]),
         );
         // `sw.l4t` requirements have no slug
         for (ty, slug) in [("sw.l4t", None), ("sw.kernel-bsp", Some("l4t"))] {
@@ -548,7 +586,7 @@ mod tests {
             kernel("Linux", "5.15.136-l4t-r36.4.3"),
             None,
             DEVICE_TYPE,
-            &[],
+            &engine(&[]),
         );
         assert!(l4t.satisfies_child_contract(&either(">=36"), types));
         assert!(!l4t.satisfies_child_contract(&either(">=37"), types));
@@ -558,14 +596,14 @@ mod tests {
             kernel("Linux", "5.15.148-yocto"),
             None,
             DEVICE_TYPE,
-            &[],
+            &engine(&[]),
         );
         assert!(!other.satisfies_child_contract(&either(">=36"), types));
     }
 
     #[test]
     fn builds_the_supervisor_contracts() {
-        let universe = device_contract(None, linux(), Some("v7.21.0"), DEVICE_TYPE, &[]);
+        let universe = device_contract(None, linux(), Some("v7.21.0"), DEVICE_TYPE, &engine(&[]));
         for ty in ["sw.supervisor", "sw.application"] {
             let found = universe.find_children(&Matcher::new(ty));
             assert_eq!(found.len(), 1, "{ty}");
@@ -579,7 +617,7 @@ mod tests {
 
     #[test]
     fn omits_the_supervisor_contracts_without_a_supervisor() {
-        let universe = device_contract(None, linux(), None, DEVICE_TYPE, &[]);
+        let universe = device_contract(None, linux(), None, DEVICE_TYPE, &engine(&[]));
         assert!(
             universe
                 .find_children(&Matcher::new("sw.supervisor"))
@@ -594,7 +632,7 @@ mod tests {
 
     #[test]
     fn the_contract_satisfies_supervisor_requirements() {
-        let universe = device_contract(None, linux(), Some("v7.21.0"), DEVICE_TYPE, &[]);
+        let universe = device_contract(None, linux(), Some("v7.21.0"), DEVICE_TYPE, &engine(&[]));
         for ty in ["sw.supervisor", "sw.application"] {
             let svc = |version: &str| {
                 service(json!([{ "type": ty, "slug": "balena-supervisor", "version": version }]))
@@ -606,7 +644,7 @@ mod tests {
 
     #[test]
     fn builds_the_device_type_contract() {
-        let universe = device_contract(None, linux(), None, "raspberrypi4-64", &[]);
+        let universe = device_contract(None, linux(), None, "raspberrypi4-64", &engine(&[]));
         let found = universe.find_children(&Matcher::new("hw.device-type"));
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].get_slug(), Some("raspberrypi4-64"));
@@ -614,7 +652,7 @@ mod tests {
 
     #[test]
     fn omits_the_device_type_contract_if_the_slug_is_invalid() {
-        let universe = device_contract(None, linux(), None, "Not A Slug", &[]);
+        let universe = device_contract(None, linux(), None, "Not A Slug", &engine(&[]));
         assert!(
             universe
                 .find_children(&Matcher::new("hw.device-type"))
@@ -624,14 +662,24 @@ mod tests {
 
     #[test]
     fn the_contract_satisfies_device_type_requirements() {
-        let universe = device_contract(None, linux(), None, "raspberrypi4-64", &[]);
+        let universe = device_contract(None, linux(), None, "raspberrypi4-64", &engine(&[]));
         let svc = |slug: &str| service(json!([{ "type": "hw.device-type", "slug": slug }]));
         assert!(universe.satisfies_child_contract(&svc("raspberrypi4-64"), None));
         assert!(!universe.satisfies_child_contract(&svc("intel-nuc"), None));
     }
 
-    fn runtimes(names: &[&str]) -> Vec<Runtime> {
-        names.iter().map(|name| name.to_string()).collect()
+    /// An engine serving API 1.41 with the given runtimes
+    fn engine(runtimes: &[&str]) -> oci::Version {
+        engine_with_api("1.41", runtimes)
+    }
+
+    fn engine_with_api(api_version: &str, runtimes: &[&str]) -> oci::Version {
+        oci::Version {
+            kind: oci::EngineKind::Docker,
+            version: "20.10.0".to_string(),
+            api_version: api_version.to_string(),
+            runtimes: runtimes.iter().map(|name| name.to_string()).collect(),
+        }
     }
 
     #[test]
@@ -641,7 +689,7 @@ mod tests {
             linux(),
             None,
             DEVICE_TYPE,
-            &runtimes(&["runc", "io.containerd.runc.v2", "nvidia"]),
+            &engine(&["runc", "io.containerd.runc.v2", "nvidia"]),
         );
         let mut found: Vec<_> = universe
             .find_children(&Matcher::new(CONTAINER_RUNTIME))
@@ -659,7 +707,7 @@ mod tests {
             linux(),
             None,
             DEVICE_TYPE,
-            &runtimes(&["+runtime", "runc"]),
+            &engine(&["+runtime", "runc"]),
         );
         let found = universe.find_children(&Matcher::new(CONTAINER_RUNTIME));
         assert_eq!(found.len(), 1);
@@ -668,8 +716,7 @@ mod tests {
 
     #[test]
     fn slugifies_the_runtime_name() {
-        let universe =
-            device_contract(None, linux(), None, DEVICE_TYPE, &runtimes(&["my_runtime"]));
+        let universe = device_contract(None, linux(), None, DEVICE_TYPE, &engine(&["my_runtime"]));
         let found = universe.find_children(&Matcher::new(CONTAINER_RUNTIME));
         assert_eq!(found[0].get_slug(), Some("my-runtime"));
     }
@@ -681,11 +728,49 @@ mod tests {
             linux(),
             None,
             DEVICE_TYPE,
-            &runtimes(&["runc", "nvidia"]),
+            &engine(&["runc", "nvidia"]),
         );
         let svc = |runtime: &str| service(json!([{ "type": CONTAINER_RUNTIME, "slug": runtime }]));
         assert!(universe.satisfies_child_contract(&svc("nvidia"), None));
         assert!(!universe.satisfies_child_contract(&svc("kata"), None));
+    }
+
+    #[test]
+    fn builds_the_docker_api_contract() {
+        let universe = device_contract(
+            None,
+            linux(),
+            None,
+            DEVICE_TYPE,
+            &engine_with_api("1.44", &[]),
+        );
+        let found = universe.find_children(&Matcher::new(DOCKER_API));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].get_version().as_deref(), Some("1.44"));
+    }
+
+    #[test]
+    fn the_contract_satisfies_docker_api_requirements() {
+        let svc = service(json!([{ "type": DOCKER_API, "version": ">=1.44" }]));
+        for (api_version, satisfied) in [
+            ("1.44", true),
+            ("1.47", true),
+            ("1.43", false),
+            ("1.9", false),
+        ] {
+            let universe = device_contract(
+                None,
+                linux(),
+                None,
+                DEVICE_TYPE,
+                &engine_with_api(api_version, &[]),
+            );
+            assert_eq!(
+                universe.satisfies_child_contract(&svc, None),
+                satisfied,
+                "API {api_version}"
+            );
+        }
     }
 
     #[test]
@@ -695,7 +780,7 @@ mod tests {
             kernel("Linux", "5.15.148-yocto"),
             None,
             DEVICE_TYPE,
-            &[],
+            &engine(&[]),
         );
         assert!(universe.find_children(&Matcher::new("sw.l4t")).is_empty());
         assert!(
@@ -742,7 +827,7 @@ mod tests {
             linux(),
             None,
             DEVICE_TYPE,
-            &[],
+            &engine(&[]),
         );
         reject_unsatisfied_releases(&mut target.apps, &universe)
     }
