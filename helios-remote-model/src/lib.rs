@@ -16,6 +16,7 @@ mod duration;
 mod features;
 mod labels;
 mod network;
+mod requirements;
 mod service;
 mod update_strategy;
 mod volume;
@@ -591,6 +592,7 @@ impl<'de> Deserialize<'de> for Release {
                 }
             }
 
+            requirements::add_composition_requirements(svc);
             features::take_optional(svc);
             features::add_feature_mounts(svc_name, svc).map_err(serde::de::Error::custom)?;
             update_strategy::validate_update_strategy(svc_name, svc)

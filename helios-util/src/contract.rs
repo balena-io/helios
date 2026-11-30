@@ -1,5 +1,8 @@
 //! Shared definitions for device and service contracts
 
+/// Contract type of an OCI runtime, with the slugified runtime name as the slug
+pub const CONTAINER_RUNTIME: &str = "sw.oci-runtime";
+
 /// Convert a name into a slug, e.g. `balenaOS` into `balena-os`
 ///
 /// Runs of characters a slug does not allow become a single `-`, which is
@@ -45,10 +48,12 @@ mod tests {
         assert_eq!(slugify("_os"), "os");
         assert_eq!(slugify("éOS"), "os");
         assert_eq!(slugify("a - b"), "a-b");
+        assert_eq!(slugify("my_runtime"), "my-runtime");
     }
 
     #[test]
     fn keeps_dots_and_plus() {
+        assert_eq!(slugify("io.containerd.runc.v2"), "io.containerd.runc.v2");
         assert_eq!(slugify("os.v2+x"), "os.v2+x");
     }
 }
