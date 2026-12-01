@@ -191,6 +191,14 @@ pub(crate) fn device_contract(
         warn!("could not build the `{DOCKER_API}` contract for '{api_version}': {e}");
     }
 
+    // hardcode the compose spec version supported by this service
+    if let Err(e) =
+        Contract::try_from(json!({ "type": "sw.spec", "slug": "compose", "version": "2" }))
+            .and_then(|contract| universe.add_child(contract).map(drop))
+    {
+        warn!("could not build the `sw.spec` contract for `compose`: {e}");
+    }
+
     universe
 }
 
@@ -771,6 +779,17 @@ mod tests {
                 "API {api_version}"
             );
         }
+    }
+
+    #[test]
+    fn the_contract_satisfies_compose_spec_requirements() {
+        let universe = device_contract(None, linux(), None, DEVICE_TYPE, &engine(&[]));
+        let svc = |version| {
+            service(json!([{ "type": "sw.spec", "slug": "compose", "version": version }]))
+        };
+        assert!(universe.satisfies_child_contract(&svc("2"), None));
+        assert!(universe.satisfies_child_contract(&svc(">=2"), None));
+        assert!(!universe.satisfies_child_contract(&svc(">=3"), None));
     }
 
     #[test]
