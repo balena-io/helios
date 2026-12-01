@@ -68,6 +68,10 @@ pub struct Host {
     /// A rejected release uuid on the target state. This tells the planner
     /// to leave the current host releases as they are.
     pub rejected_release: Option<Uuid>,
+
+    /// Whether the overlays are off for this boot.
+    #[mahler(internal, default)]
+    pub overlays_disabled: bool,
 }
 
 impl Host {
@@ -79,6 +83,7 @@ impl Host {
             pending_reboot: false,
             host_validating: false,
             rejected_release: None,
+            overlays_disabled: false,
         }
     }
 }

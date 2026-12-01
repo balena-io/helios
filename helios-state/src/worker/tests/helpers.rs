@@ -47,6 +47,21 @@ pub(super) fn assert_workflow(current: Value, target: Value, expected: Dag<&str>
     workflow
 }
 
+pub(super) fn plan_tasks(current: Value, target: Value) -> Vec<String> {
+    let current = device(current);
+    let target = serde_json::from_value::<DeviceTarget>(target).unwrap();
+    let (_, workflow) = super::super::worker()
+        .initial_state(current)
+        .find_plan(target)
+        .unwrap();
+    workflow
+        .expect("workflow should be found")
+        .to_string()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
 /// Assert the planner skips the operation on `path` with the given reason and
 /// finds no other work to do. Used for targets the planner cannot reach, e.g. a
 /// service start gated on a `depends_on` condition that has terminally failed.
