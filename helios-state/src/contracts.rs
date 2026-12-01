@@ -313,13 +313,7 @@ mod tests {
     }
 
     #[test]
-    fn omits_the_os_if_the_name_does_not_start_with_a_letter() {
-        assert!(!has_os(&device_contract(
-            Some(&os("1OS", Some("1.0.0"))),
-            linux(),
-            None,
-            DEVICE_TYPE
-        )));
+    fn omits_the_os_if_the_name_does_not_start_with_a_letter_or_number() {
         assert!(!has_os(&device_contract(
             Some(&os("+os", Some("1.0.0"))),
             linux(),
