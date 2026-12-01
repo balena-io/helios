@@ -155,6 +155,7 @@ pub async fn derive_host(
     // concurrent redeploy would race, so host work defers while either unit
     // runs. The condition is device-global, so it lives on the host.
     host.host_validating = host_validating().await;
+    host.overlays_disabled = run_async(proc::overlays_disabled).await?;
 
     host.pending_reboot = breadcrumb::exists(OVERLAY_REBOOT_BREADCRUMB).await?;
 
