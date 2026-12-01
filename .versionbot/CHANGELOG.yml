@@ -1,4 +1,54 @@
 - commits:
+    - subject: Support the delete-then-download update strategy
+      hash: 2e35e765bf0738e616a56001a91a12e2ae682419
+      body: >
+        - Kill as with kill-then-download, then delete the old image before the
+        pull
+
+        - Keep the image if another current or target service uses it
+      footer:
+        Change-type: minor
+        change-type: minor
+      author: Christina Ying Wang
+      nested: []
+    - subject: Support the kill-then-download update strategy
+      hash: 87b6f7ff1d2883059d98a15e5cc89ee4d2a6d6b0
+      body: >
+        - Hold back a service's image pull until the service it replaces is
+        removed
+
+        - Let that removal skip the wait for pending downloads
+
+        - Only the labelled service waits; other pulls in the app go ahead
+
+        - An unchanged service still migrates in place
+
+        - The target service's strategy wins over the current one's
+      footer:
+        Change-type: minor
+        change-type: minor
+      author: Christina Ying Wang
+      nested: []
+    - subject: Read update strategy labels
+      hash: f43fccba0a5b78b433935080b91da49704f49565
+      body: >
+        - Parse `io.balena.update.strategy`, defaulting to download-then-kill
+
+        - Reject unknown strategy values in helios-remote-model
+
+        - Document which service's strategy applies: the target's on a replace,
+          the service's own when it is removed
+        - The `hand-over` strategy is deferred to another PR, so it is rejected
+        for now
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Christina Ying Wang
+      nested: []
+  version: 0.32.0
+  title: ""
+  date: 2026-12-01T22:17:12.925Z
+- commits:
     - subject: Move host_runtime_dir from Runtime into Resources
       hash: fafe6d24e52a122feb841d609dc68c6505911462
       body: |
