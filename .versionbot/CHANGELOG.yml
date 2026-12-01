@@ -1,4 +1,91 @@
 - commits:
+    - subject: Move host_runtime_dir from Runtime into Resources
+      hash: fafe6d24e52a122feb841d609dc68c6505911462
+      body: |
+        The worker takes the host runtime dir as a resource, so keep it with
+        the other worker resources and drop the extra argument from
+        worker::create.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Felipe Lalanne
+      nested: []
+    - subject: Replace HostConfig with LocalConfig
+      hash: b2dc5772e1cd87f10e3359a1ed6181f3a216e008
+      body: |
+        LocalConfig also carries the device uuid and the retry interval, so
+        prepare and start_supervisor take a single local configuration instead
+        of separate arguments
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Felipe Lalanne
+      nested: []
+    - subject: Pass legacy config and proxy state to start_seek as one option
+      hash: 0512e9d339818ec13ce87bf519d9e74260c33381
+      body: |
+        The proxy state only exists when the legacy config does, so group
+        them into a single Option<(LegacyConfig, ProxyState)>.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Felipe Lalanne
+      nested: []
+    - subject: Introduce DeviceInfo and pass it to Reader::read
+      hash: d291208c6123452f3fa63a853903bc5decbb4c4e
+      body: |
+        DeviceInfo holds the device uuid, type and host OS metadata. It can be
+        built from a &Device, and Device::new now receives it instead of the
+        individual values.
+
+        Reader no longer keeps the uuid, device type and OS. It borrows the
+        Docker client and the local store, and receives an Into<DeviceInfo> on
+        each read.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Felipe Lalanne
+      nested: []
+    - subject: Keep the state report up-to-date when re-reading device state
+      hash: 63ec9efbea02de33db248a00907918d8c3077e9d
+      body: ""
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Felipe Lalanne
+      nested: []
+    - subject: Make Device model methods locally private
+      hash: 156bc1136fdb4b6a50f001d16408b60f17a0d11f
+      body: |
+        They don't need to be exposed outside the crate. This keeps the
+        interface contained.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Felipe Lalanne
+      nested: []
+    - subject: Improve oci::Version type
+      hash: 9aecd83352b4e44d0c590122409a96021bce3e94
+      body: >
+        The type now includes an engine type,version,api_version and list of
+        runtimes.
+
+
+        Supported engines are `docker` / `podman` and `balena-engine`.
+
+
+        This type replaces OciContext and removes the oci::Client::runtimes
+
+        function.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Felipe Lalanne
+      nested: []
+  version: 0.31.1
+  title: ""
+  date: 2026-12-01T18:42:25.083Z
+- commits:
     - subject: Make the device type non-optional in the state model
       hash: daac238ed1db642b196fc0930365a757c1a8aedf
       body: |
