@@ -1,4 +1,98 @@
 - commits:
+    - subject: Add `compose.spec` contract as a child of the device contract
+      hash: c01574cd944022bfb0168849bf3a4e5d330b8489
+      body: |
+        A composition using compose v2 features automatically adds a `sw.spec`
+        contract to prevent older supervisors from breaking a running app.
+
+        This hardcodes the v2 contract to helios since it now supports most this
+        spec features.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Felipe Lalanne
+      nested: []
+    - subject: Describe the engine Docker API version in the device contract
+      hash: 52d5f89c8671c36d920a4bcecd97d6a4b84431a7
+      body: |
+        The device contract now has a `sw.docker-api` child with the API version
+        served by the engine, so services requiring a minimum API version are
+        checked against it. `device_contract` takes the engine version
+        description, which also provides the configured runtimes.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Felipe Lalanne
+      nested: []
+    - subject: Require a Docker API version for newer compose properties
+      hash: 9ad369de41574407f9850f497afddd1b2537df9b
+      body: |
+        Some compose properties map to engine API fields that older engines do
+        not support. A service using them now requires a minimum
+        `sw.docker-api` version in its contract:
+
+        - `annotations`: 1.43 (Docker Engine 24.0)
+        - `cgroup`: 1.41 (Docker Engine 20.10)
+        - `healthcheck.start_interval`: 1.44 (Docker Engine 25.0)
+        - a network `mac_address`: 1.44 (Docker Engine 25.0)
+
+        The service level `mac_address` is applied as a network `mac_address`,
+        so the requirements are now added after it is moved onto a network.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Felipe Lalanne
+      nested: []
+    - subject: Describe the engine runtimes in the device contract
+      hash: 037a94a186f305a7db433d01724270abf48085b0
+      body: |
+        The device contract now has a `sw.oci-runtime` child for every runtime
+        configured on the engine, with the slugified runtime name as the slug,
+        so services requiring a runtime are checked against what the engine
+        provides. A runtime whose name does not convert into a valid slug is
+        skipped with a warning, and services requiring it are rejected as
+        unmet.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Felipe Lalanne
+      nested: []
+    - subject: Add the runtime as a requirement of the service contract
+      hash: c4f91b33252b9c893a6a7d7e9d2bfc7e5a7147a9
+      body: |
+        A service that sets `runtime` in its composition can only run on a
+        device whose engine provides that runtime. The runtime is now added to
+        the service contract as a `sw.oci-runtime` requirement, creating a
+        `sw.container` contract if the service declares none, so the release
+        can be checked against the device before it is applied.
+
+        The runtime name is slugified, as engine runtime names are not
+        necessarily valid contract slugs. The contract type is defined in
+        helios-util so the device contract can describe its runtimes with it.
+
+        The requirement is added before the `io.balena.features.optional` label
+        is read, so an optional service is also removed when the device does
+        not provide its runtime.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Felipe Lalanne
+      nested: []
+    - subject: Move slugify to helios-util
+      hash: c66650a434ee8169ce863d461396c46e90754b58
+      body: |
+        Converting a name into a contract slug is needed wherever contracts
+        are built, not only for the device contract, so `slugify` now lives in
+        a shared `helios_util::contract` module.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Felipe Lalanne
+      nested: []
+  version: 0.32.1
+  title: ""
+  date: 2026-12-02T00:12:57.279Z
+- commits:
     - subject: Support the delete-then-download update strategy
       hash: 2e35e765bf0738e616a56001a91a12e2ae682419
       body: >
