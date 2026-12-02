@@ -453,9 +453,9 @@ dependencies = [
 
 [[package]]
 name = "contrato"
-version = "0.18.3"
+version = "0.18.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "be4bb7cffce4d851517ac01459a8be95a82116c4ed2ab5831f3bbaaefc552b48"
+checksum = "2a991fd0648dab2f9b441bf167c3479df5158ac89c395587438a864246ca52cf"
 dependencies = [
  "indexmap",
  "regex",

@@ -16,6 +16,7 @@ mod duration;
 mod features;
 mod labels;
 mod network;
+mod requirements;
 mod service;
 mod update_strategy;
 mod volume;
@@ -591,7 +592,6 @@ impl<'de> Deserialize<'de> for Release {
                 }
             }
 
-            features::take_optional(svc);
             features::add_feature_mounts(svc_name, svc).map_err(serde::de::Error::custom)?;
             update_strategy::validate_update_strategy(svc_name, svc)
                 .map_err(serde::de::Error::custom)?;
@@ -618,8 +618,15 @@ impl<'de> Deserialize<'de> for Release {
                     .or_insert(None);
             }
 
+            // move service level mac address to service.networks
             apply_service_mac_address(svc_name, &mut svc.composition)
                 .map_err(serde::de::Error::custom)?;
+
+            // add composition requirements after applying the mac address
+            // note that this means that mac address configuration requires API 1.44.
+            // This is unavoidable since bollard doesn't allow service level mac address
+            requirements::add_composition_requirements(svc);
+            features::take_optional(svc);
         }
 
         // Injected before the checks below, so the implicit entries are validated too
