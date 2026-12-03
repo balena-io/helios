@@ -5,10 +5,11 @@
 //! can be checked against the device before it is applied.
 
 use contrato::{Contract, Matcher, Requirement, VersionReq};
-use helios_util::contract::{CONTAINER_RUNTIME, DOCKER_API, slugify};
+use helios_util::contract::{BALENA_API_SLUG, CONTAINER_RUNTIME, DOCKER_API, REMOTE_API, slugify};
 use serde_json::json;
 
-use crate::service::{Service, ServiceComposition, ServiceContract};
+use crate::features::has_feature;
+use crate::service::{Service, ServiceContract};
 
 /// Contract type given to a service that declares no contract
 const SERVICE_CONTRACT: &str = "sw.container";
@@ -41,9 +42,16 @@ fn docker_api(min_version: &str) -> Requirement {
     Requirement::Match(Matcher::new(DOCKER_API).with_version(version))
 }
 
-/// The requirements implied by the composition
-fn composition_requirements(composition: &ServiceComposition) -> Vec<Requirement> {
+/// The requirements implied by the service composition and feature labels
+fn service_requirements(svc: &Service) -> Vec<Requirement> {
+    let composition = &svc.composition;
     let mut requirements = Vec::new();
+    // the label is kept, as it is needed to give the service the API credentials
+    if has_feature(svc, "io.balena.features.balena-api") {
+        requirements.push(Requirement::Match(
+            Matcher::new(REMOTE_API).with_slug(BALENA_API_SLUG),
+        ));
+    }
     if let Some(runtime) = &composition.runtime {
         requirements.push(Requirement::Match(
             Matcher::new(CONTAINER_RUNTIME).with_slug(slugify(runtime)),
@@ -73,11 +81,11 @@ fn composition_requirements(composition: &ServiceComposition) -> Vec<Requirement
     requirements
 }
 
-/// Add the requirements implied by the composition to the service contract
+/// Add the requirements implied by the service to its contract
 ///
 /// A service that needs a requirement and declares no contract gets one.
 pub(crate) fn add_composition_requirements(svc: &mut Service) {
-    let requirements = composition_requirements(&svc.composition);
+    let requirements = service_requirements(svc);
     if requirements.is_empty() {
         return;
     }
@@ -116,6 +124,45 @@ mod tests {
         contract
             .requirement_matchers_for_type(CONTAINER_RUNTIME)
             .collect()
+    }
+
+    #[test]
+    fn the_balena_api_feature_requires_the_remote_api() {
+        for (labels, composition) in [
+            (json!({"io.balena.features.balena-api": "1"}), json!({})),
+            (
+                json!({}),
+                json!({"labels": {"io.balena.features.balena-api": "true"}}),
+            ),
+        ] {
+            let release =
+                release_with(json!({ "labels": labels, "composition": composition })).unwrap();
+            let svc_contract = contract(&release).expect("contract is created");
+            assert_eq!(
+                svc_contract
+                    .contract
+                    .requirement_matchers_for_type(REMOTE_API)
+                    .collect::<Vec<_>>(),
+                [&Matcher::new(REMOTE_API).with_slug(BALENA_API_SLUG)]
+            );
+            // the label is needed to inject the credentials
+            assert!(
+                release.services["my-service"]
+                    .labels
+                    .contains_key("io.balena.features.balena-api")
+                    || release.services["my-service"]
+                        .composition
+                        .labels
+                        .contains_key("io.balena.features.balena-api")
+            );
+        }
+    }
+
+    #[test]
+    fn a_disabled_balena_api_feature_adds_no_requirement() {
+        let release =
+            release_with(json!({ "labels": {"io.balena.features.balena-api": "0"} })).unwrap();
+        assert!(contract(&release).is_none());
     }
 
     #[test]

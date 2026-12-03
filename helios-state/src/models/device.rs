@@ -4,7 +4,6 @@ use std::path::Path;
 use contrato::Universe;
 use mahler::state::{List, Map, State};
 use serde::{Deserialize, Serialize};
-use tracing::warn;
 
 use crate::common_types::{HostRuntimeDir, ImageUri, OperatingSystem, Uuid, Value as EnvValue};
 use crate::oci::{self, BindPropagation, Mount};
@@ -135,6 +134,9 @@ impl Device {
     }
 }
 
+/// Label requesting access to the balena API from the service
+const BALENA_API_FEATURE: &str = "io.balena.features.balena-api";
+
 /// The target for the docker socket on the container. We don't use
 /// the default `/var/run/docker.sock` to avoid clashing with a docker-in-docker
 /// set-up.
@@ -144,7 +146,6 @@ impl DeviceTarget {
     /// Refuse the parts of the target this device cannot run, and say why.
     ///
     /// Runs before planning: a target with no runtime for it is bad input.
-    /// Contract checks belong here once service targets carry a runtime.
     pub(crate) fn test_runtime_support(
         &mut self,
         device: &Device,
@@ -226,12 +227,11 @@ impl DeviceTarget {
 
                     // Insert the remote endpoint credentials if the `balena-api`
                     // feature is requested
-                    if let Some("1" | "true") = svc
-                        .config
-                        .labels
-                        .remove("io.balena.features.balena-api")
-                        .as_deref()
+                    if let Some("1" | "true") =
+                        svc.config.labels.remove(BALENA_API_FEATURE).as_deref()
                     {
+                        // a service requesting the feature on a device without credentials
+                        // does not satisfy the device contract, see `test_runtime_support`
                         if let Some(remote) = remote_config.as_ref() {
                             svc.config.environment.insert(
                                 "BALENA_API_KEY".to_string(),
@@ -240,12 +240,6 @@ impl DeviceTarget {
                             svc.config.environment.insert(
                                 "BALENA_API_URL".to_string(),
                                 Some(EnvValue::String(remote.api_endpoint.to_string())),
-                            );
-                        } else {
-                            // FIXME: a service requesting API credentials on an unmanaged device
-                            // should be rejected. That will be added later to test_runtime_support
-                            warn!(
-                                "no remote credentials are available to satisfy the feature `io.balena.features.balena-api`"
                             );
                         }
                     }
