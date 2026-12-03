@@ -1,4 +1,72 @@
 - commits:
+    - subject: Let the caller choose where the GET cache is persisted
+      hash: 63282048e976217268d57fd8019a25a8a9cd9666
+      body: |
+        `Get` resolved the cache location itself from the user's cache
+        directory, so the poll tests depended on that directory being writable.
+        Where it is not, the cache write fails with only a warning and the
+        restored target is missing on restart, which made
+        `cached_target_is_emitted_when_first_poll_is_interrupted` fail on CI.
+
+        Replace `GetConfig::persist_cache` with an optional `cache_dir`. The
+        poll loop passes the application cache directory and the tests use a
+        temporary one, which also keeps them from sharing cache files.
+
+        This renames `start_poll_with_reemit` to `start_poll_inner`
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Felipe Lalanne
+      nested: []
+    - subject: Emit the cached target before starting the poll loop
+      hash: 315bf3b1e52ca3870859b6b4cfb43a59a7670abe
+      body: |
+        The target restored from the client cache was returned by a future that
+        did not observe the interrupt. If a poll request arrived on the first
+        loop iteration, that target was dropped. If the new poll then failed,
+        later polls got a 304 for the cached ETag and the target was not
+        delivered until the daily re-emit.
+
+        The cached target is now sent to the seek loop directly on start.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Felipe Lalanne
+      nested: []
+    - subject: Let a set interrupt win over a ready response in Get::get
+      hash: b4db80619170afa56821be0f654d829f8636fed4
+      body: |
+        `tokio::select!` picks randomly among ready branches, so a GET whose
+        response was ready when the interrupt was set could still return the
+        value. With the interrupt branch polled first, an interrupted GET always
+        returns `Cancelled`, and the client cache stays unchanged.
+
+        This means the next request should return as if the original request
+        never happened.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Felipe Lalanne
+      nested: []
+    - subject: Only update the GET client cache after the last await point
+      hash: 1ac9b4a34c8efa3ee0b4941cce001b2eab41de4a
+      body: |
+        `Get::try_get` updated the in-memory ETag and cached value before
+        awaiting the cache file write. If the request was cancelled during
+        that write, the caller never received the value but the next request
+        sent the new ETag and got a 304, so the value was never delivered.
+
+        The in-memory cache is now updated after the file write, so a
+        cancelled request leaves the client state unchanged.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Felipe Lalanne
+      nested: []
+  version: 0.32.2
+  title: ""
+  date: 2026-12-03T06:12:26.089Z
+- commits:
     - subject: Add `compose.spec` contract as a child of the device contract
       hash: c01574cd944022bfb0168849bf3a4e5d330b8489
       body: |
