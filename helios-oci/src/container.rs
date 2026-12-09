@@ -1494,6 +1494,10 @@ impl From<Mount> for bollard::models::Mount {
                 read_only: Some(read_only),
                 bind_options: Some(MountBindOptions {
                     propagation: Some(propagation.into()),
+                    // Engines before API v1.44 ignore this option
+                    read_only_non_recursive: Some(false),
+                    // The engine rejects this option on mounts that are not read-only
+                    read_only_force_recursive: read_only.then_some(true),
                     ..Default::default()
                 }),
                 ..Default::default()
