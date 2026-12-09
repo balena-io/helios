@@ -1,4 +1,27 @@
 - commits:
+    - subject: Reject services requiring the remote API on devices without credentials
+      hash: 4449168fee0065df8d3a635636aa1f6132c1da2c
+      body: >
+        Add a `sw.remote-api/balena-api` requirement to the contract of services
+        that enable
+
+        the `io.balena.features.balena-api` feature, and describe
+        `sw.remote-api`
+
+        in the device contract only when remote credentials are available. A
+
+        release with such a service is now rejected on a device without
+
+        credentials instead of starting the service without them.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Felipe Lalanne
+      nested: []
+  version: 0.32.3
+  title: ""
+  date: 2026-12-09T20:28:58.325Z
+- commits:
     - subject: Let the caller choose where the GET cache is persisted
       hash: 63282048e976217268d57fd8019a25a8a9cd9666
       body: |
