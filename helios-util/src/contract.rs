@@ -7,6 +7,12 @@ pub const CONTAINER_RUNTIME: &str = "sw.oci-runtime";
 /// the contract version
 pub const DOCKER_API: &str = "sw.docker-api";
 
+/// Contract type of access to the remote API from a service, with `remote-api` as the slug
+pub const REMOTE_API: &str = "sw.remote-api";
+
+/// Slug of the [`REMOTE_API`] contract
+pub const BALENA_API_SLUG: &str = "balena-api";
+
 /// Convert a name into a slug, e.g. `balenaOS` into `balena-os`
 ///
 /// Runs of characters a slug does not allow become a single `-`, which is

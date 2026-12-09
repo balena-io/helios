@@ -98,6 +98,15 @@ fn take_feature(svc: &mut Service, label: &str) -> bool {
     matches!(value.as_deref(), Some("1" | "true"))
 }
 
+/// Whether the feature `label` is enabled on the service, leaving the label in place
+pub(crate) fn has_feature(svc: &Service, label: &str) -> bool {
+    let value = svc
+        .labels
+        .get(label)
+        .or_else(|| svc.composition.labels.get(label));
+    matches!(value.map(String::as_str), Some("1" | "true"))
+}
+
 /// Read and remove the `io.balena.features.optional` label, marking the service contract
 /// as optional if the feature is enabled
 ///
