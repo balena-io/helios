@@ -16,6 +16,7 @@ use crate::contracts::reject_unsatisfied_releases;
 use super::app::App;
 use super::image::Image;
 use super::release::ReleaseTarget;
+use super::service::HANDOVER_SIGNAL_FILE;
 use super::volume::{LocalVolume, VolumeTarget};
 
 #[cfg(feature = "balenahup")]
@@ -193,15 +194,13 @@ impl DeviceTarget {
 
         for (app_uuid, app) in self.apps.iter_mut() {
             let app_id = app.id;
-            let bind_source = host_runtime_dir
+            let app_dir = host_runtime_dir
                 .join("update-locks")
-                .join(app_uuid.as_str())
-                .to_string_lossy()
-                .into_owned();
+                .join(app_uuid.as_str());
             for rel in app.releases.values_mut() {
                 reuse_legacy_volumes(app_id, rel, &device.volumes);
 
-                for svc in rel.services.values_mut() {
+                for (svc_name, svc) in rel.services.iter_mut() {
                     svc.config.environment.insert(
                         "BALENA_DEVICE_UUID".to_string(),
                         Some(device.uuid.as_str().into()),
@@ -212,18 +211,29 @@ impl DeviceTarget {
                         Some(device.kind.as_str().into()),
                     );
 
-                    // Mount the per-app runtime directory at /tmp/balena so
+                    // Mount a per-service runtime directory at /tmp/balena so
                     // services can place files (e.g. update locks) that
                     // helios reads from the host side. Overrides any
                     // user-declared mount at the same target.
                     svc.config.volumes.retain(|m| m.target() != "/tmp/balena");
                     svc.config.volumes.insert(Mount::Bind {
                         target: "/tmp/balena".to_string(),
-                        source: bind_source.clone(),
+                        source: app_dir.join(svc_name).to_string_lossy().into_owned(),
                         read_only: false,
                         propagation: BindPropagation::Rprivate,
                         create_host_path: true,
                     });
+
+                    // Tell a service replacing another by handover where to signal
+                    // the handover is complete, replacing any value the service sets
+                    if svc.config.update_strategy().is_hand_over() {
+                        svc.config.environment.insert(
+                            "BALENA_SERVICE_HANDOVER_COMPLETE_PATH".to_string(),
+                            Some(EnvValue::String(format!(
+                                "/tmp/balena/{HANDOVER_SIGNAL_FILE}"
+                            ))),
+                        );
+                    }
 
                     // Insert the remote endpoint credentials if the `balena-api`
                     // feature is requested
@@ -727,6 +737,32 @@ mod tests {
     }
 
     #[test]
+    fn each_service_mounts_its_own_runtime_dir() {
+        let mut target = target_with_config(json!({}));
+        let device = device_with_volumes(json!([]));
+
+        target.add_runtime_context(
+            &device,
+            &HostRuntimeDir("/run/helios".into()),
+            Path::new(DEFAULT_HOST_DOCKER_SOCK),
+            &None,
+        );
+
+        let source = service_of(&target)
+            .config
+            .volumes
+            .iter()
+            .find_map(|mount| match mount {
+                Mount::Bind { source, target, .. } if target == "/tmp/balena" => Some(source),
+                _ => None,
+            });
+        assert_eq!(
+            source.map(String::as_str),
+            Some("/run/helios/update-locks/my-app-uuid/my-service")
+        );
+    }
+
+    #[test]
     fn balena_api_feature_injects_remote_credentials() {
         for value in ["1", "true"] {
             let mut target = target_with_labels(json!({"io.balena.features.balena-api": value}));
@@ -864,6 +900,56 @@ mod tests {
             .iter()
             .filter(|m| m.target() == "/host/run/balena-engine.sock")
             .collect()
+    }
+
+    fn add_context(target: &mut DeviceTarget) {
+        target.add_runtime_context(
+            &device_with_volumes(json!([])),
+            &HostRuntimeDir("/run/helios".into()),
+            Path::new(DEFAULT_HOST_DOCKER_SOCK),
+            &None,
+        );
+    }
+
+    #[test]
+    fn hand_over_services_get_the_handover_signal_path() {
+        let mut target = target_with_labels(json!({"io.balena.update.strategy": "hand-over"}));
+        add_context(&mut target);
+
+        let signal = Some(EnvValue::String(
+            "/tmp/balena/handover-complete".to_string(),
+        ));
+        let env = &service_of(&target).config.environment;
+        assert_eq!(
+            env.get("BALENA_SERVICE_HANDOVER_COMPLETE_PATH"),
+            Some(&signal)
+        );
+    }
+
+    #[test]
+    fn the_handover_signal_path_replaces_a_service_value() {
+        let mut target = target_with_config(json!({
+            "labels": {"io.balena.update.strategy": "hand-over"},
+            "environment": {"BALENA_SERVICE_HANDOVER_COMPLETE_PATH": "/elsewhere"},
+        }));
+        add_context(&mut target);
+
+        let env = &service_of(&target).config.environment;
+        assert_eq!(
+            env.get("BALENA_SERVICE_HANDOVER_COMPLETE_PATH"),
+            Some(&Some(EnvValue::String(
+                "/tmp/balena/handover-complete".to_string()
+            )))
+        );
+    }
+
+    #[test]
+    fn other_services_do_not_get_the_handover_signal_path() {
+        let mut target = target_with_labels(json!({}));
+        add_context(&mut target);
+
+        let env = &service_of(&target).config.environment;
+        assert!(!env.contains_key("BALENA_SERVICE_HANDOVER_COMPLETE_PATH"));
     }
 
     #[test]

@@ -14,6 +14,16 @@ pub fn find_installed_service<'a>(
     commit: &Uuid,
     service_name: &str,
 ) -> Option<&'a Service> {
+    find_installed_service_with_release(device, app_uuid, commit, service_name).map(|(_, s)| s)
+}
+
+/// Find an installed service for a different commit, with that commit
+pub fn find_installed_service_with_release<'a>(
+    device: &'a Device,
+    app_uuid: &Uuid,
+    commit: &Uuid,
+    service_name: &str,
+) -> Option<(&'a Uuid, &'a Service)> {
     device
         .apps
         .get(app_uuid)?
@@ -23,6 +33,7 @@ pub fn find_installed_service<'a>(
             (c != commit)
                 .then(|| r.services.get(service_name))
                 .flatten()
+                .map(|s| (c, s))
         })
 }
 
@@ -503,6 +514,32 @@ pub fn services_need_stopping(app_uuid: &Uuid, device: &Device, t_device: &Devic
             })
         })
     })
+}
+
+/// Whether `svc`, running in release `rel_uuid`, is replaced by `t_svc` in
+/// target release `t_rel_uuid` by handing over.
+///
+/// Both need the `hand-over` strategy, as the running service has to support
+/// the handover, so the strategy only applies from the release after the one
+/// that adds it. The target must be meant to run, and the running service must
+/// not be able to move to the target release as is.
+pub fn hands_over(
+    device: &Device,
+    t_device: &DeviceTarget,
+    app_uuid: &Uuid,
+    rel_uuid: &Uuid,
+    svc: &Service,
+    t_rel_uuid: &Uuid,
+    t_svc: &ServiceTarget,
+) -> bool {
+    t_svc.started
+        && t_svc.config.update_strategy().is_hand_over()
+        && svc.config.update_strategy().is_hand_over()
+        && svc
+            .oci
+            .as_ref()
+            .is_some_and(|c| c.status == ContainerStatus::Running)
+        && !service_matches_target(device, t_device, app_uuid, rel_uuid, svc, t_rel_uuid, t_svc)
 }
 
 /// True if any target release of `app_uuid` other than `exclude_rel` contains

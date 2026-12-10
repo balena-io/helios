@@ -10,13 +10,13 @@ use mahler::state::Map;
 use mahler::task::prelude::*;
 use mahler::worker::{Uninitialized, Worker};
 use tokio_stream::StreamExt;
-use tracing::{trace, warn};
+use tracing::{info, trace, warn};
 
 use crate::common_types::{HostRuntimeDir, ImageUri, Uuid};
 use crate::models::{
     App, AppMap, AppTarget, Container, ContainerStatus, DependsOn, DependsOnCondition, Device,
-    Health, ImageRef, Network, Release, ReleaseTarget, Service, ServiceTarget, UpdateStrategy,
-    Volume,
+    HANDOVER_SIGNAL_FILE, Health, ImageRef, Network, Release, ReleaseTarget, Service,
+    ServiceConfig, ServiceTarget, UpdateStrategy, Volume,
 };
 use crate::oci::{
     Client as Docker, Error as OciError, LocalNamespace, Mount, Namespace, WithContext,
@@ -32,8 +32,9 @@ use super::helpers::{
     any_images_are_pending_download, dependencies_satisfied, depends_on_condition_pending,
     evaluate_completion, evaluate_health, external_volume_names, find_future_network,
     find_future_service, find_future_volume, find_installed_network, find_installed_service,
-    find_installed_volume, release_services, service_matches_target, services_need_stopping,
-    services_restarting_with, target_release_services,
+    find_installed_service_with_release, find_installed_volume, hands_over, release_services,
+    service_matches_target, services_need_stopping, services_restarting_with,
+    target_release_services,
 };
 use super::image::{create_image, remove_unused_image};
 
@@ -46,6 +47,8 @@ enum Error {
     Store(#[from] store::Error),
     #[error(transparent)]
     Oci(#[from] OciError),
+    #[error(transparent)]
+    Io(#[from] io::Error),
 }
 
 /// Initialize the app and store its local data
@@ -211,6 +214,17 @@ fn fetch_apps_images(
         .collect()
 }
 
+/// The helios side of the directory a service has mounted at `/tmp/balena`, if
+/// it lives under the host runtime directory
+fn service_runtime_dir(config: &ServiceConfig, host_runtime_dir: &Path) -> Option<PathBuf> {
+    let bind_source = config.volumes.iter().find_map(|mount| match mount {
+        Mount::Bind { source, target, .. } if target == "/tmp/balena" => Some(source),
+        _ => None,
+    })?;
+    let suffix = Path::new(bind_source).strip_prefix(host_runtime_dir).ok()?;
+    Some(runtime_dir().join(suffix))
+}
+
 /// Take locks for the running app once all target services have been installed
 fn take_locks(
     mut app: View<App>,
@@ -237,16 +251,8 @@ fn take_locks(
             .flat_map(|rel| rel.services.iter())
             .filter(|(_, svc)| svc.oci.is_some())
             .filter_map(|(svc_name, svc)| {
-                let bind_source = svc.config.volumes.iter().find_map(|mount| match mount {
-                    Mount::Bind { source, target, .. } if target == "/tmp/balena" => Some(source),
-                    _ => None,
-                })?;
-                let suffix = Path::new(bind_source)
-                    .strip_prefix(host_runtime_dir.as_path())
-                    .ok()?;
                 Some((
-                    runtime_dir()
-                        .join(suffix)
+                    service_runtime_dir(&svc.config, host_runtime_dir)?
                         .join(helios_util::locking::UPDATE_LOCK_FILENAME),
                     svc_name.clone(),
                 ))
@@ -1039,7 +1045,8 @@ fn install_service(
 /// - If updating between releases, there is no equally named service from a previous release of the same app
 /// - Every `depends_on` dependency is satisfied per its condition
 ///
-/// These requirements may vary a little depending on the update strategy
+/// Under `hand-over` the service starts alongside the one it replaces instead,
+/// see [`start_service_for_handover`]
 fn start_service_when_requirements_are_met(
     System(device): System<Device>,
     SystemTarget(t_device): SystemTarget<Device>,
@@ -1064,6 +1071,45 @@ fn start_service_when_requirements_are_met(
     // this service gates on its own conditions independently of other dependents
     // of the same service
     await_runtime_dependencies(&device, &app_uuid, &rel_uuid, &tgt_svc.depends_on)
+}
+
+/// Start a service while the one it replaces is still running, per `hand-over`.
+/// Waits for every image of the app, as an uninstall would.
+fn start_service_for_handover(
+    System(device): System<Device>,
+    SystemTarget(t_device): SystemTarget<Device>,
+    Target(tgt_svc): Target<Service>,
+    Args((app_uuid, rel_uuid, svc_name)): Args<(Uuid, Uuid, String)>,
+) -> Vec<Task> {
+    let Some((prev_rel_uuid, prev_svc)) =
+        find_installed_service_with_release(&device, &app_uuid, &rel_uuid, &svc_name)
+    else {
+        return Vec::new();
+    };
+    if !hands_over(
+        &device,
+        &t_device,
+        &app_uuid,
+        prev_rel_uuid,
+        prev_svc,
+        &rel_uuid,
+        &tgt_svc,
+    ) || any_images_are_pending_download(&device, &t_device, &app_uuid, prev_rel_uuid)
+    {
+        return Vec::new();
+    }
+
+    if !dependencies_satisfied(&device, &app_uuid, &rel_uuid, &tgt_svc.depends_on) {
+        return await_runtime_dependencies(&device, &app_uuid, &rel_uuid, &tgt_svc.depends_on);
+    }
+
+    let mut tasks = Vec::new();
+    if device.apps.get(&app_uuid).is_some_and(|app| !app.locked) {
+        tasks.push(take_locks.into_task());
+    }
+    tasks.push(clear_handover_signal.into_task());
+    tasks.push(start_service.with_target(tgt_svc));
+    tasks
 }
 
 /// Check if a service start should be skipped because one of its dependencies cannot be met
@@ -1521,7 +1567,9 @@ fn stop_service(mut svc: View<Service>, docker: Res<Docker>) -> IO<Service, OciE
 /// - the service can be stopped (if running) and uninstalled.
 ///
 /// The update strategy of the target service takes precedence over that of the
-/// current one, see [`UpdateStrategy`].
+/// current one, see [`UpdateStrategy`]. A handover needs both to have the
+/// `hand-over` strategy, and then [`uninstall_service_for_handover`]
+/// uninstalls the service instead.
 fn uninstall_service_when_requirements_are_met(
     svc: View<Service>,
     System(device): System<Device>,
@@ -1529,6 +1577,13 @@ fn uninstall_service_when_requirements_are_met(
     Args((app_uuid, rel_uuid, svc_name)): Args<(Uuid, Uuid, String)>,
 ) -> Vec<Task> {
     let future = find_future_service(&t_device, &app_uuid, &rel_uuid, &svc_name);
+    if future.is_some_and(|(t_rel_uuid, t_svc)| {
+        hands_over(
+            &device, &t_device, &app_uuid, &rel_uuid, &svc, t_rel_uuid, t_svc,
+        )
+    }) {
+        return Vec::new();
+    }
 
     // Defer uninstall until future-release images are pulled. Removing now
     // could free networks/volumes that pending installs depend on. A service
@@ -1587,6 +1642,152 @@ fn uninstall_service_when_requirements_are_met(
         tasks.push(remove_unused_image.with_arg("image_name", image.clone()));
     }
     tasks
+}
+
+/// Hand over from a running service to the one replacing it, then uninstall it
+/// along with its `restart: true` dependents
+///
+/// The planner picks this task once every target image of the app is pulled
+/// and the service replacing this one has started.
+fn uninstall_service_for_handover(
+    svc: View<Service>,
+    System(device): System<Device>,
+    SystemTarget(t_device): SystemTarget<Device>,
+    Args((app_uuid, rel_uuid, svc_name)): Args<(Uuid, Uuid, String)>,
+) -> Vec<Task> {
+    let Some((t_rel_uuid, t_svc)) = find_future_service(&t_device, &app_uuid, &rel_uuid, &svc_name)
+    else {
+        return Vec::new();
+    };
+    let UpdateStrategy::HandOver { timeout } = t_svc.config.update_strategy() else {
+        return Vec::new();
+    };
+    if !hands_over(
+        &device, &t_device, &app_uuid, &rel_uuid, &svc, t_rel_uuid, t_svc,
+    ) || any_images_are_pending_download(&device, &t_device, &app_uuid, &rel_uuid)
+    {
+        return Vec::new();
+    }
+
+    // `started` rather than the container status, which a planned start does
+    // not update
+    let Some(new_svc) = release_services(&device, &app_uuid, t_rel_uuid)
+        .and_then(|svcs| svcs.get(&svc_name))
+        .filter(|new_svc| new_svc.started && new_svc.oci.is_some())
+    else {
+        return Vec::new();
+    };
+
+    vec![
+        await_handover.with_target((timeout, &new_svc.config)),
+        stop_service_when_requirements_are_met.with_target(StopTarget::Uninstalled),
+    ]
+}
+
+/// Wait for the service replacing this one to signal the handover is complete,
+/// or for the timeout to pass
+///
+/// The signal is read from the `/tmp/balena` of the new service, which is
+/// where it writes it. The restart policy is cleared first, so the old service
+/// does not come back if the device reboots mid-handover.
+fn await_handover(
+    svc: View<Service>,
+    RawTarget((timeout, new_config)): RawTarget<(Duration, ServiceConfig)>,
+    host_runtime_dir: Res<HostRuntimeDir>,
+    docker: Res<Docker>,
+) -> IO<Service, Error> {
+    let Some(container_id) = svc
+        .oci
+        .as_ref()
+        .filter(|c| c.status == ContainerStatus::Running)
+        .map(|c| c.name.clone())
+    else {
+        return IO::abort("service container should exist and should be running");
+    };
+
+    with_io(svc, async move |svc| {
+        let docker = docker
+            .as_ref()
+            .expect("docker resource should be available");
+        let host_runtime_dir = host_runtime_dir
+            .as_ref()
+            .expect("host_runtime_dir resource should be available");
+
+        docker
+            .container()
+            .clear_restart_policy(&container_id)
+            .await?;
+
+        info!("waiting for handover to complete");
+        let signal = service_runtime_dir(&new_config, host_runtime_dir)
+            .map(|dir| dir.join(HANDOVER_SIGNAL_FILE));
+        let completed = match signal {
+            Some(signal) => await_handover_signal(&signal, timeout).await,
+            None => {
+                tokio::time::sleep(timeout).await;
+                false
+            }
+        };
+        if completed {
+            info!("handover complete");
+        } else {
+            info!(
+                "handover timeout of {}ms has passed, assuming the handover is complete",
+                timeout.as_millis()
+            );
+        }
+        Ok(svc)
+    })
+}
+
+/// Wait for the handover `signal`, consuming it, and return false if the
+/// timeout passes first.
+///
+/// As in the legacy supervisor, anything at the path is the signal, and an
+/// error checking for it is retried until the timeout, so the wait always ends.
+async fn await_handover_signal(signal: &Path, timeout: Duration) -> bool {
+    let watch_signal_fut = async {
+        while !tokio::fs::try_exists(signal).await.unwrap_or(false) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        if let Err(e) = remove_handover_signal(signal).await {
+            warn!("failed to remove handover signal {}: {e}", signal.display());
+        }
+    };
+    tokio::time::timeout(timeout, watch_signal_fut)
+        .await
+        .is_ok()
+}
+
+/// Remove the handover `signal`, which a service may have created as a
+/// directory. A missing signal is not an error.
+async fn remove_handover_signal(signal: &Path) -> io::Result<()> {
+    let res = match tokio::fs::symlink_metadata(signal).await {
+        Ok(meta) if meta.is_dir() => tokio::fs::remove_dir_all(signal).await,
+        Ok(_) => tokio::fs::remove_file(signal).await,
+        Err(e) => Err(e),
+    };
+    match res {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        res => res,
+    }
+}
+
+/// Clear any handover signal left in `/tmp/balena` before a service starts,
+/// e.g. one an earlier handover in the app got after its timeout
+fn clear_handover_signal(
+    svc: View<Service>,
+    host_runtime_dir: Res<HostRuntimeDir>,
+) -> IO<Service, io::Error> {
+    with_io(svc, async move |svc| {
+        let host_runtime_dir = host_runtime_dir
+            .as_ref()
+            .expect("host_runtime_dir resource should be available");
+        if let Some(dir) = service_runtime_dir(&svc.config, host_runtime_dir) {
+            remove_handover_signal(&dir.join(HANDOVER_SIGNAL_FILE)).await?;
+        }
+        Ok(svc)
+    })
 }
 
 /// Remove service from the current release state
@@ -1813,6 +2014,7 @@ pub fn with_userapp_tasks<O>(worker: Worker<O, Uninitialized>) -> Worker<O, Unin
                     },
                 ),
                 job::update(start_service_when_requirements_are_met),
+                job::update(start_service_for_handover),
                 job::none(start_service).with_description(
                     |Args((_, commit, service_name)): Args<(Uuid, Uuid, String)>| {
                         format!("start service '{service_name}' for release '{commit}'")
@@ -1825,6 +2027,17 @@ pub fn with_userapp_tasks<O>(worker: Worker<O, Uninitialized>) -> Worker<O, Unin
                     },
                 ),
                 job::delete(uninstall_service_when_requirements_are_met),
+                job::delete(uninstall_service_for_handover),
+                job::none(clear_handover_signal).with_description(
+                    |Args((_, commit, service_name)): Args<(Uuid, Uuid, String)>| {
+                        format!("clear handover signal for service '{service_name}' for release '{commit}'")
+                    },
+                ),
+                job::none(await_handover).with_description(
+                    |Args((_, commit, service_name)): Args<(Uuid, Uuid, String)>| {
+                        format!("hand over service '{service_name}' for release '{commit}'")
+                    },
+                ),
                 job::none(uninstall_service).with_description(
                     |Args((_, commit, service_name)): Args<(Uuid, Uuid, String)>| {
                         format!("uninstall service '{service_name}' for release '{commit}'")
@@ -1912,4 +2125,54 @@ pub fn with_userapp_tasks<O>(worker: Worker<O, Uninitialized>) -> Worker<O, Unin
                 },
             ),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WAIT: Duration = Duration::from_millis(400);
+
+    #[tokio::test]
+    async fn a_signal_completes_the_handover_and_is_consumed() {
+        let dir = tempfile::tempdir().unwrap();
+        let signal = dir.path().join(HANDOVER_SIGNAL_FILE);
+        std::fs::write(&signal, "").unwrap();
+
+        assert!(await_handover_signal(&signal, WAIT).await);
+        assert!(!signal.exists());
+    }
+
+    #[tokio::test]
+    async fn a_signal_written_during_the_wait_completes_the_handover() {
+        let dir = tempfile::tempdir().unwrap();
+        let signal = dir.path().join(HANDOVER_SIGNAL_FILE);
+
+        let writer = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            std::fs::write(&signal, "").unwrap();
+        };
+        let (completed, _) = tokio::join!(
+            await_handover_signal(&signal, Duration::from_secs(2)),
+            writer
+        );
+        assert!(completed);
+    }
+
+    #[tokio::test]
+    async fn the_handover_times_out_without_a_signal() {
+        let dir = tempfile::tempdir().unwrap();
+        let signal = dir.path().join(HANDOVER_SIGNAL_FILE);
+        assert!(!await_handover_signal(&signal, WAIT).await);
+    }
+
+    #[tokio::test]
+    async fn a_signal_directory_completes_the_handover_and_is_consumed() {
+        let dir = tempfile::tempdir().unwrap();
+        let signal = dir.path().join(HANDOVER_SIGNAL_FILE);
+        std::fs::create_dir_all(signal.join("nested")).unwrap();
+
+        assert!(await_handover_signal(&signal, WAIT).await);
+        assert!(!signal.exists());
+    }
 }
