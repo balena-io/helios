@@ -6,12 +6,9 @@ members = [ "helios", "helios-api", "helios-balenahup", "helios-legacy", "helios
 version = "0.33.1"
 rust-version = "1.96"
 edition = "2024"
-description = "Balena's on-device agent"
-homepage = "https://github.com/balena-io/helios"
 repository = "https://github.com/balena-io/helios"
 authors = [ "Balena Inc. <hello@balena.io>" ]
 license = "Apache-2.0"
-readme = "README.md"
 publish = false
 
 [workspace.dependencies]
