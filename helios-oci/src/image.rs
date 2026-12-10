@@ -111,7 +111,10 @@ impl Image<'_> {
     pub async fn inspect(&self, image: &str) -> Result<LocalImage> {
         self.0
             .inner()
-            .inspect_image(image)
+            .inspect_image(
+                image,
+                None::<bollard::query_parameters::InspectImageOptions>,
+            )
             .await
             .map_err(Error::from)
             .and_then(LocalImage::try_from)
