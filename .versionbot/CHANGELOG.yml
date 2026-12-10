@@ -1,4 +1,21 @@
 - commits:
+    - subject: Generate device API key from the OS CSPRNG
+      hash: 7fcb452a45a0e47b1333311d673145d60c5070b6
+      body: |
+        Replace `ApiKey::default()` with `ApiKey::generate()`, which samples
+        from the OS random source via rand's `SysRng` and `Alphanumeric`
+        distribution.
+      footer:
+        See: https://claude.ai/security/findings/find_01UzeoqkimWFB2k36dg3eSUZ
+        see: https://claude.ai/security/findings/find_01UzeoqkimWFB2k36dg3eSUZ
+        Change-type: patch
+        change-type: patch
+      author: Felipe Lalanne
+      nested: []
+  version: 0.32.5
+  title: ""
+  date: 2026-12-10T23:22:43.917Z
+- commits:
     - subject: Make bind mount read-only recursive by default
       hash: 98d1ae40210b34de463e584cf15887390fb954f2
       body: |
