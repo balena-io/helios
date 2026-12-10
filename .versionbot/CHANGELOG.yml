@@ -1,4 +1,22 @@
 - commits:
+    - subject: Make bind mount read-only recursive by default
+      hash: 98d1ae40210b34de463e584cf15887390fb954f2
+      body: |
+        Set BindOptions.ReadOnlyNonRecursive to false explicitly on every
+        bind mount sent through HostConfig.Mounts, overriding the true default
+        bollard applies for older API versions, and set ReadOnlyForceRecursive
+        on read-only binds so the engine errors instead of silently falling back
+        to a non-recursive read-only mount. Engines before API v1.44 ignore both
+        options.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Felipe Lalanne
+      nested: []
+  version: 0.32.4
+  title: ""
+  date: 2026-12-10T18:33:27.372Z
+- commits:
     - subject: Reject services requiring the remote API on devices without credentials
       hash: 4449168fee0065df8d3a635636aa1f6132c1da2c
       body: >
