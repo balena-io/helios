@@ -20,6 +20,7 @@ fastrand.workspace = true
 getrandom.workspace = true
 json-patch.workspace = true
 mahler.workspace = true
+rand.workspace = true
 regex.workspace = true
 reqwest.workspace = true
 serde.workspace = true

@@ -1141,6 +1141,7 @@ dependencies = [
  "mahler",
  "mockito",
  "nix",
+ "rand 0.10.2",
  "regex",
  "reqwest",
  "serde",

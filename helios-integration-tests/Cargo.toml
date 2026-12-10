@@ -33,6 +33,7 @@ getrandom = { version = "0.4", default-features = false, features = ["std"] }
 json-patch = "4.2"
 mahler = "0.27"
 nix = { version = "0.31", default-features = false, features = ["fs"] }
+rand = "0.10.2"
 regex = "1.13"
 reqwest = { version = "0.13", default-features = false, features = [
   "json",

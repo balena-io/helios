@@ -21,7 +21,7 @@ use helios_remote as remote;
 use helios_state as state;
 use helios_store::DocumentStore;
 use helios_util as util;
-use helios_util::types::{DeviceType, Uuid};
+use helios_util::types::{ApiKey, DeviceType, Uuid};
 
 use crate::api::{ApiConfig, Listener, LocalAddress};
 use crate::cli::DaemonArgs;
@@ -389,7 +389,7 @@ async fn maybe_provision(
 
             remote: RemoteConfig {
                 // Auto-generate an api key if none provided
-                api_key: cli.remote_api_key.clone().unwrap_or_default(),
+                api_key: cli.remote_api_key.clone().unwrap_or_else(ApiKey::generate),
                 api_endpoint: cli
                     .remote_api_endpoint
                     .clone()

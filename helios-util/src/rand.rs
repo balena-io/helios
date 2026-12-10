@@ -1,5 +1,6 @@
 use std::iter::repeat_with;
 
+/// Fast, predictable generator. Not suitable for secrets (keys, tokens, passwords).
 pub use fastrand::Rng as PseudoRng;
 pub use getrandom::{self as os_random, Error as OsError};
 
