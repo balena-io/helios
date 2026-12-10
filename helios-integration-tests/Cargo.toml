@@ -6,11 +6,9 @@ resolver = "2"
 version = "0.1.0"
 rust-version = "1.89"
 edition = "2024"
-homepage = "https://github.com/balena-io/helios"
 repository = "https://github.com/balena-io/helios"
 authors = ["Balena Inc. <hello@balena.io>"]
 license = "Apache-2.0"
-readme = "README.md"
 publish = false
 
 [package]
