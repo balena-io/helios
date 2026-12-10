@@ -1,4 +1,72 @@
 - commits:
+    - subject: Report hand-over states in the device report
+      hash: c953f08ffabc5ae5e352c4c9f50ef13aa9e5d9d8
+      body: >
+        - `Handing over` for every running copy of a service while one hands
+        over to
+          the other
+      footer:
+        Change-type: minor
+        change-type: minor
+      author: Christina Ying Wang
+      nested: []
+    - subject: Support the hand-over update strategy
+      hash: 960a9b7c15499e7d47816a0916b92c4d3ffcb022
+      body: >
+        - Read `hand-over` and `io.balena.update.handover-timeout` (ms, default
+        60s);
+          helios-remote-model rejects an invalid timeout
+        - Only hand over when both the running and the target service have the
+          `hand-over` strategy, as the running one has to support it
+        - Start the new service while the old one still runs, in separate start
+        and
+          uninstall tasks for hand-over
+        - Clear the old restart policy, then stop it on `handover-complete` in
+        the
+          new service's `/tmp/balena`, or after the timeout
+        - Anything at the signal path counts as the signal, as in the legacy
+          supervisor; errors checking for it are retried until the timeout
+        - Clear a leftover signal just before the new service starts
+
+        - Set `BALENA_SERVICE_HANDOVER_COMPLETE_PATH` for hand-over services,
+          replacing any value the service sets
+        - Resume a hand-over interrupted after the new service started
+
+        - A change within a release (e.g. an env var) still re-creates the
+        service
+      footer:
+        Change-type: minor
+        change-type: minor
+      author: Christina Ying Wang
+      nested: []
+    - subject: Add `clear_restart_policy` to helios-oci
+      hash: 744aed18042fe834974e1217041d9f1c571d7012
+      body: |
+        - Keeps a container being handed over from coming back after a reboot
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Christina Ying Wang
+      nested: []
+    - subject: Mount a per-service /tmp/balena
+      hash: c2fa8f7820d70edbc2dc236ad4b755cbc620e419
+      body: >
+        - Each service mounts `update-locks/{app_uuid}/{service}` at
+        `/tmp/balena`,
+          instead of one directory for the whole app, as in the legacy supervisor
+        - Copies of a service in different releases still share it, so its
+        update
+          lock carries over between releases
+        - Existing containers are re-created once, as their mount changes
+      footer:
+        Change-type: minor
+        change-type: minor
+      author: Christina Ying Wang
+      nested: []
+  version: 0.33.0
+  title: ""
+  date: 2026-12-10T23:52:40.509Z
+- commits:
     - subject: Generate device API key from the OS CSPRNG
       hash: 7fcb452a45a0e47b1333311d673145d60c5070b6
       body: |
