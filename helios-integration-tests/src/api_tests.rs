@@ -796,8 +796,18 @@ async fn test_set_app_target_install_images() {
 
     // Teardown: remove app and confirm images are cleaned up
     delete_app_and_wait(&client, TEST_APP_UUID).await;
-    assert!(docker.inspect_image("ubuntu:latest", None::<InspectImageOptions>).await.is_err());
-    assert!(docker.inspect_image("alpine:latest", None::<InspectImageOptions>).await.is_err());
+    assert!(
+        docker
+            .inspect_image("ubuntu:latest", None::<InspectImageOptions>)
+            .await
+            .is_err()
+    );
+    assert!(
+        docker
+            .inspect_image("alpine:latest", None::<InspectImageOptions>)
+            .await
+            .is_err()
+    );
 
     // helios created the namespaced volume, so it removes it, but it leaves the
     // adopted one alone
