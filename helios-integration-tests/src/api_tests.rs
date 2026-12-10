@@ -5,7 +5,7 @@ use bollard::Docker;
 use bollard::config::RestartPolicy;
 use bollard::config::RestartPolicyNameEnum;
 use bollard::models::VolumeCreateRequest;
-use bollard::query_parameters::RemoveVolumeOptions;
+use bollard::query_parameters::{InspectImageOptions, RemoveVolumeOptions};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
@@ -490,7 +490,7 @@ async fn test_set_app_target_install_images() {
 
     assert_eq!(
         docker
-            .inspect_image("ubuntu:latest")
+            .inspect_image("ubuntu:latest", None::<InspectImageOptions>)
             .await
             .unwrap()
             .id
@@ -499,7 +499,7 @@ async fn test_set_app_target_install_images() {
     );
     assert_eq!(
         docker
-            .inspect_image("alpine:latest")
+            .inspect_image("alpine:latest", None::<InspectImageOptions>)
             .await
             .unwrap()
             .id
@@ -796,8 +796,8 @@ async fn test_set_app_target_install_images() {
 
     // Teardown: remove app and confirm images are cleaned up
     delete_app_and_wait(&client, TEST_APP_UUID).await;
-    assert!(docker.inspect_image("ubuntu:latest").await.is_err());
-    assert!(docker.inspect_image("alpine:latest").await.is_err());
+    assert!(docker.inspect_image("ubuntu:latest", None::<InspectImageOptions>).await.is_err());
+    assert!(docker.inspect_image("alpine:latest", None::<InspectImageOptions>).await.is_err());
 
     // helios created the namespaced volume, so it removes it, but it leaves the
     // adopted one alone
