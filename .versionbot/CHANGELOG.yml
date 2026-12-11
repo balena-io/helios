@@ -1,4 +1,31 @@
 - commits:
+    - subject: Use public suffix list when matching registry credentials
+      hash: 98b3de3df8f21a43b0986d0954f14f8194a77acc
+      body: |
+        Enable the `psl` feature of `addr` so `Domain::root()` is computed
+        against the public suffix list. Without it, the root was always the
+        last two labels of the host, which is wrong for multi-label suffixes
+        such as `co.uk` and for private suffixes such as `github.io`.
+
+        Hosts with a suffix not in the list keep matching on their last two
+        labels, so deployments on non-PSL domains such as `.lan` continue to
+        receive credentials. Bare suffixes, IP literals and single-label hosts
+        have no root and never match. Private suffixes are treated as public
+        suffixes.
+
+        Add tests for multi-label ICANN suffixes, private suffixes, bare
+        suffixes, unknown suffixes, IP literals and single-label hosts.
+      footer:
+        Finding: https://claude.ai/security/findings/find_01LkiuBJwtkGBH17iqr5V8Sn
+        finding: https://claude.ai/security/findings/find_01LkiuBJwtkGBH17iqr5V8Sn
+        Change-type: patch
+        change-type: patch
+      author: Felipe Lalanne
+      nested: []
+  version: 0.33.1
+  title: ""
+  date: 2026-12-11T16:40:07.406Z
+- commits:
     - subject: Report hand-over states in the device report
       hash: c953f08ffabc5ae5e352c4c9f50ef13aa9e5d9d8
       body: >
