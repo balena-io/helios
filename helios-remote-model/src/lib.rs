@@ -592,7 +592,7 @@ impl<'de> Deserialize<'de> for Release {
                 }
             }
 
-            features::add_feature_mounts(svc_name, svc).map_err(serde::de::Error::custom)?;
+            features::add_features(svc_name, svc).map_err(serde::de::Error::custom)?;
             update_strategy::validate_update_strategy(svc_name, svc)
                 .map_err(serde::de::Error::custom)?;
 
