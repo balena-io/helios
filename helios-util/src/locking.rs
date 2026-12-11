@@ -1,8 +1,9 @@
 use std::collections::{HashMap, hash_map::Entry};
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 use nix::fcntl::{AT_FDCWD, AtFlags};
 use nix::unistd::linkat;
@@ -101,10 +102,15 @@ impl LockFile {
         tracing::trace!("acquiring lock at {} (force={force})", path.display());
 
         // When forcing, take an exclusive flock on the parent directory
-        // before touching `path`. This prevents two helios processes from stepping on each-other
+        // before touching `path`. This prevents two helios processes from stepping on each-other.
+        // The directory is writable by user containers, which may hold the flock
+        // themselves, so the lock must never block.
         let _dir_guard = if force {
             let f = File::open(lock_dir)?;
-            f.lock()?;
+            f.try_lock().map_err(|err| match err {
+                TryLockError::WouldBlock => Error::WouldBlock,
+                TryLockError::Error(err) => Error::IO(err),
+            })?;
             Some(f)
         } else {
             None
@@ -174,14 +180,35 @@ impl LockFile {
     }
 
     /// Open `path` and classify what's there.
+    ///
+    /// The path is controlled by user containers, so it is opened without
+    /// following symlinks and without blocking (a FIFO would otherwise block
+    /// the open or the read forever). Anything that is not a regular file is
+    /// classified as [`LockOwnership::Theirs`].
     fn try_attach(path: &Path) -> io::Result<LockOwnership> {
-        let mut file = match File::open(path) {
+        let mut file = match fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+            .open(path)
+        {
             Ok(f) => f,
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
                 return Ok(LockOwnership::None);
             }
+            // O_NOFOLLOW on a symlink
+            Err(err) if err.raw_os_error() == Some(libc::ELOOP) => {
+                return Ok(LockOwnership::Theirs);
+            }
             Err(err) => return Err(err),
         };
+
+        let file_type = file.metadata()?.file_type();
+        if file_type.is_dir() {
+            return Err(io::Error::from(io::ErrorKind::IsADirectory));
+        }
+        if !file_type.is_file() {
+            return Ok(LockOwnership::Theirs);
+        }
 
         let mut buf = [0u8; TAG.len()];
         let n = file.read(&mut buf)?;
@@ -212,9 +239,32 @@ impl Drop for LockFile {
     }
 }
 
+#[derive(Debug)]
+enum Slot {
+    /// An acquisition for this path is in progress.
+    Acquiring,
+    Held(LockFile),
+}
+
 #[derive(Debug, Default)]
 pub struct LockSet {
-    locks: Mutex<HashMap<PathBuf, LockFile>>,
+    locks: Mutex<HashMap<PathBuf, Slot>>,
+}
+
+/// Removes the reservation for `path` if it was never replaced by a held lock,
+/// so a failed or panicking acquisition does not leave the path reserved.
+struct Reservation<'a> {
+    set: &'a LockSet,
+    path: &'a Path,
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        let mut locks = self.set.lock_map();
+        if matches!(locks.get(self.path), Some(Slot::Acquiring)) {
+            locks.remove(self.path);
+        }
+    }
 }
 
 impl LockSet {
@@ -222,10 +272,18 @@ impl LockSet {
         Self::default()
     }
 
+    fn lock_map(&self) -> MutexGuard<'_, HashMap<PathBuf, Slot>> {
+        self.locks.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
     /// Try to acquire an exclusive lock on the given path, if the file exists and was created by
     /// helios, then it just takes an exclusive lock on the file and stores the handle.  
     ///
     /// If an entry for the lock already exists on the set, the method returns without an error (idempotency).
+    /// If an acquisition for the same path is in progress, it fails with [`Error::WouldBlock`].
+    ///
+    /// The set is not locked while accessing the filesystem, so a slow acquisition
+    /// for one path does not affect operations on other paths.
     ///
     /// See [`LockFile::create`] for the semantics of `force`.
     ///
@@ -234,22 +292,35 @@ impl LockSet {
     pub fn try_lock(&self, path: PathBuf, force: bool) -> Result<(), Error> {
         assert!(path.is_absolute());
 
-        let mut locks = self.locks.lock().unwrap_or_else(|p| p.into_inner());
-
-        match locks.entry(path.clone()) {
-            Entry::Occupied(_) => Ok(()),
+        match self.lock_map().entry(path.clone()) {
+            Entry::Occupied(entry) => {
+                return match entry.get() {
+                    Slot::Held(_) => Ok(()),
+                    Slot::Acquiring => Err(Error::WouldBlock),
+                };
+            }
             Entry::Vacant(entry) => {
-                let lockfile = LockFile::create(path.as_ref(), force)?;
-                entry.insert(lockfile);
-
-                Ok(())
+                entry.insert(Slot::Acquiring);
             }
         }
+
+        // the reservation drop() makes sure to clean up if acquisition
+        // fails or panics while in an acquiring state
+        let _reservation = Reservation {
+            set: self,
+            path: &path,
+        };
+
+        let lockfile = LockFile::create(&path, force)?;
+        self.lock_map().insert(path.clone(), Slot::Held(lockfile));
+
+        Ok(())
     }
 
     /// Release the lock handle in the given path, dropping the exclusive filesystem lock
     /// and removing the lockfile from the set.
     ///
+    /// If an acquisition for the path is in progress, it fails with [`Error::WouldBlock`].
     /// If there is no lockfile at the given location, the method returns without error.
     /// A missing file on disk is also treated as success; any other I/O error from removal
     /// is returned, but the in-memory entry is still released.
@@ -259,9 +330,15 @@ impl LockSet {
     pub fn unlock(&self, path: PathBuf) -> Result<(), Error> {
         assert!(path.is_absolute());
 
-        let mut locks = self.locks.lock().unwrap_or_else(|p| p.into_inner());
+        let lock = match self.lock_map().entry(path.clone()) {
+            Entry::Occupied(entry) if matches!(entry.get(), Slot::Acquiring) => {
+                return Err(Error::WouldBlock);
+            }
+            Entry::Occupied(entry) => Some(entry.remove()),
+            Entry::Vacant(_) => None,
+        };
 
-        if let Some(lock) = locks.remove(&path) {
+        if let Some(Slot::Held(lock)) = lock {
             match fs::remove_file(&path) {
                 Ok(()) => {}
                 Err(err) if err.kind() == io::ErrorKind::NotFound => {}
@@ -272,9 +349,9 @@ impl LockSet {
         Ok(())
     }
 
+    /// Returns true if the set holds the lock for `path`.
     pub fn contains(&self, path: &Path) -> bool {
-        let locks = self.locks.lock().unwrap_or_else(|p| p.into_inner());
-        locks.contains_key(path)
+        matches!(self.lock_map().get(path), Some(Slot::Held(_)))
     }
 }
 
@@ -283,6 +360,7 @@ mod tests {
     use super::*;
     use std::os::unix::fs::MetadataExt;
     use std::thread;
+    use std::time::Duration;
     use tempfile::tempdir;
 
     #[test]
@@ -489,8 +567,6 @@ mod tests {
     fn concurrent_force_acquires_do_not_overlap() {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::time::Duration;
-
         let dir = tempdir().unwrap();
         let lock_path = dir.path().join("updates.lock");
         // External file so every force-acquire goes through the install
@@ -594,5 +670,99 @@ mod tests {
         fs::remove_file(&path).unwrap();
 
         set.unlock(path.clone()).unwrap();
+    }
+
+    #[test]
+    fn acquire_does_not_block_on_fifo_at_lock_path() {
+        let dir = tempdir().unwrap();
+        let lock_path = dir.path().join("updates.lock");
+        nix::unistd::mkfifo(&lock_path, nix::sys::stat::Mode::S_IRWXU).unwrap();
+
+        let err = LockFile::create(&lock_path, false).unwrap_err();
+        assert!(matches!(err, Error::WouldBlock), "got {err:?}");
+    }
+
+    #[test]
+    fn force_acquire_replaces_fifo_at_lock_path() {
+        let dir = tempdir().unwrap();
+        let lock_path = dir.path().join("updates.lock");
+        nix::unistd::mkfifo(&lock_path, nix::sys::stat::Mode::S_IRWXU).unwrap();
+
+        let handle = LockFile::create(&lock_path, true).unwrap();
+        assert_eq!(fs::read(&lock_path).unwrap(), TAG.to_vec());
+        handle.unlock();
+    }
+
+    #[test]
+    fn acquire_does_not_follow_symlink_at_lock_path() {
+        let dir = tempdir().unwrap();
+        let lock_path = dir.path().join("updates.lock");
+        let target = dir.path().join("target");
+        fs::write(&target, TAG).unwrap();
+        std::os::unix::fs::symlink(&target, &lock_path).unwrap();
+
+        let err = LockFile::create(&lock_path, false).unwrap_err();
+        assert!(matches!(err, Error::WouldBlock), "got {err:?}");
+
+        let handle = LockFile::create(&lock_path, true).unwrap();
+        assert!(!fs::symlink_metadata(&lock_path).unwrap().is_symlink());
+        handle.unlock();
+    }
+
+    #[test]
+    fn force_acquire_fails_when_directory_flock_stays_held() {
+        let dir = tempdir().unwrap();
+        let lock_path = dir.path().join("updates.lock");
+
+        let held = File::open(dir.path()).unwrap();
+        held.lock().unwrap();
+
+        let err = LockFile::create(&lock_path, true).unwrap_err();
+        assert!(matches!(err, Error::WouldBlock), "got {err:?}");
+
+        // non-forced acquisition does not use the directory lock
+        LockFile::create(&lock_path, false).unwrap().unlock();
+    }
+
+    #[test]
+    fn lockset_failed_acquisition_does_not_reserve_path() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("a.lock");
+        fs::write(&path, b"not the tag").unwrap();
+
+        let set = LockSet::new();
+        assert!(matches!(
+            set.try_lock(path.clone(), false),
+            Err(Error::WouldBlock)
+        ));
+        assert!(!set.contains(&path));
+
+        // a later forced attempt is not rejected as in-progress
+        set.try_lock(path.clone(), true).unwrap();
+        assert!(set.contains(&path));
+    }
+
+    #[test]
+    fn lockset_in_progress_acquisition_is_not_held_and_rejects_try_lock_and_unlock() {
+        let dir = tempdir().unwrap();
+        let slow = dir.path().join("slow.lock");
+        let other = dir.path().join("other.lock");
+
+        let set = LockSet::new();
+        set.lock_map().insert(slow.clone(), Slot::Acquiring);
+
+        assert!(!set.contains(&slow));
+        assert!(matches!(
+            set.try_lock(slow.clone(), false),
+            Err(Error::WouldBlock)
+        ));
+        assert!(matches!(set.unlock(slow.clone()), Err(Error::WouldBlock)));
+
+        // the rejected calls leave the reservation in place
+        assert!(matches!(set.lock_map().get(&slow), Some(Slot::Acquiring)));
+
+        // other paths are unaffected
+        set.try_lock(other.clone(), false).unwrap();
+        set.unlock(other).unwrap();
     }
 }
