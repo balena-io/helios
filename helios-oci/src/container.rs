@@ -814,6 +814,7 @@ impl From<(ContainerStateStatusEnum, i64)> for ContainerStatus {
             RESTARTING => ContainerStatus::Running,
             STOPPING => ContainerStatus::Stopped(exit_code),
             REMOVING => ContainerStatus::Stopped(exit_code),
+            STOPPED => ContainerStatus::Stopped(exit_code),
             EXITED => ContainerStatus::Stopped(exit_code),
             DEAD => ContainerStatus::Dead,
         }
