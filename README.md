@@ -159,7 +159,7 @@ Overlays are derived from what the engine actually holds, and their status comes
 |---|---|
 | `Failed` | The activation container did not reach a clean `exited(0)`. The release is held at this image rather than retried. |
 | `Deployed` | Staged cleanly during the running boot, so it is waiting for the reboot that recomposes the root filesystem. |
-| `Stale` | Staged before this boot, but the kernel it claims is not the one running, so its arming never took effect. |
+| `Stale` | Staged before this boot, but the kernel it claims is not the one running. Its arming did not take effect, or the overlays are off for this boot. If the overlays are off, the override stays armed. |
 | `Active` | Carried by the running root filesystem. |
 
 A container sitting in `Created` with no error yields no status at all, so a
@@ -182,13 +182,15 @@ flowchart LR
     reboot --> validate[OS validates, may roll back]
 ```
 
-Five conditions stop host work rather than retrying it:
+Six conditions stop host work rather than retrying it:
 
 * a release that has exhausted its install attempts
 * an overlay that failed at the image the target still asks for
 * an overlay asking for a runtime the engine does not register
 * an engine whose runtimes could not be read at all, which is an unknown
-  rather than an absence and so declines with its own reason, and
+  rather than an absence and so declines with its own reason
+* a boot with the overlays off, when an overlay is `Stale` and all overlays
+  already match the target's names, images and runtimes
 * an OS rollback validation in flight.
 
   While the OS is validating a staged update, a helios-issued reboot is exactly
@@ -202,6 +204,14 @@ engine flags the container `Dead` and reports the removal as failed; that is
 still every removal such a container can get, and the boot that recomposes the
 root is what unpins and collects it. Both reboots honour user update locks, and
 a forced update is what overrides them.
+
+The overlays are off when the kernel command line contains
+`mobynit.no_overlays` or `emergency`. In that boot, a redeploy of the same
+overlays would only reboot the device into the same boot. Instead, helios holds
+the release until the next boot with the overlays on. If the target adds,
+changes or removes an overlay, helios applies the change. The change can reboot
+the device once, and then helios holds the release again. Other work continues
+during the hold.
 
 ## Testing on a Balena device
 
