@@ -54,7 +54,7 @@ impl From<RemoteReleaseTarget> for ReleaseTarget {
             installed: true,
             services: services
                 .into_iter()
-                .map(|(svc_name, svc)| (svc_name, svc.into()))
+                .map(|(svc_name, svc)| (svc_name.into(), svc.into()))
                 .collect(),
             networks: networks
                 .into_iter()
