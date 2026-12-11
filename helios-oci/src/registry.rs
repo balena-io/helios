@@ -19,13 +19,17 @@ impl RegistryAuth {
     /// Get credentials for the image URI
     ///
     /// The client will only return credentials if the remote API endpoint
-    /// has a domain root that matches the URI registry root
+    /// has a domain root that matches the URI registry root. Roots are
+    /// computed using the public suffix list (ICANN and private suffixes). A
+    /// host with a suffix not in the list is treated as having a single-label
+    /// suffix, so `api.example.lan` and `registry.example.lan` share the root
+    /// `example.lan`.
     pub fn credentials(&self, image_uri: &ImageUri) -> Option<Credentials> {
         if let Some(registry_uri) = image_uri.registry().and_then(|r| r.parse::<Uri>().ok())
         && let Some(api_domain) = self.api_endpoint.domain()
         && let Some(img_domain) = registry_uri.domain()
         // only provide credentials for the URI if the hosts have matching roots
-        && api_domain.root().is_some() && api_domain.root() == img_domain.root()
+        && api_domain.root().is_some_and(|api_root| Some(api_root) == img_domain.root())
         {
             return Some(Credentials {
                 // FIXME: this `d` username is very balena specific, we really should be using
@@ -132,5 +136,85 @@ mod tests {
         let auth = make_auth("https://api.balena-cloud.com");
         let img = image("localhost:5000/myimage:latest");
         assert!(auth.credentials(&img).is_none());
+    }
+
+    #[test]
+    fn credentials_returned_for_multi_label_suffix_same_root() {
+        let auth = make_auth("https://api.fleet.example.co.uk");
+        let img = image("registry.fleet.example.co.uk/org/image:1.0");
+        assert!(auth.credentials(&img).is_some());
+    }
+
+    #[test]
+    fn credentials_returned_for_different_multi_label_suffix_same_root() {
+        let auth = make_auth("https://api.fleet.example.co.uk");
+        let img = image("registry.my-fleet.example.co.uk/org/image:1.0");
+        assert!(auth.credentials(&img).is_some());
+    }
+
+    #[test]
+    fn no_credentials_for_other_domain_under_multi_label_suffix() {
+        let auth = make_auth("https://api.fleet.example.co.uk");
+        let img = image("registry.other.co.uk/org/image:1.0");
+        assert!(auth.credentials(&img).is_none());
+    }
+
+    #[test]
+    fn no_credentials_for_bare_public_suffix() {
+        let auth = make_auth("https://api.fleet.example.co.uk");
+        assert!(auth.credentials(&image("co.uk/image:1.0")).is_none());
+
+        let auth = make_auth("https://co.uk");
+        assert!(auth.credentials(&image("co.uk/image:1.0")).is_none());
+    }
+
+    #[test]
+    fn no_credentials_for_private_suffix_siblings() {
+        let auth = make_auth("https://api.customer-a.github.io");
+        let img = image("registry.customer-b.github.io/image:1.0");
+        assert!(auth.credentials(&img).is_none());
+    }
+
+    #[test]
+    fn credentials_returned_within_private_suffix_root() {
+        let auth = make_auth("https://api.customer-a.github.io");
+        let img = image("registry.customer-a.github.io/image:1.0");
+        assert!(auth.credentials(&img).is_some());
+    }
+
+    #[test]
+    fn credentials_returned_for_unknown_suffix_same_root() {
+        let auth = make_auth("https://api.example.lan");
+        let img = image("registry.example.lan/image:1.0");
+        assert!(auth.credentials(&img).is_some());
+    }
+
+    #[test]
+    fn no_credentials_for_unknown_suffix_other_root() {
+        let auth = make_auth("https://api.example.lan");
+        let img = image("registry.other.lan/image:1.0");
+        assert!(auth.credentials(&img).is_none());
+    }
+
+    #[test]
+    fn no_credentials_for_ip_literals() {
+        let auth = make_auth("https://10.0.0.1");
+        assert!(
+            auth.credentials(&image("10.0.0.1:5000/image:1.0"))
+                .is_none()
+        );
+        assert!(
+            auth.credentials(&image("10.0.0.2:5000/image:1.0"))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn no_credentials_for_single_label_hosts() {
+        let auth = make_auth("http://registry:5000");
+        assert!(
+            auth.credentials(&image("registry:5000/image:1.0"))
+                .is_none()
+        );
     }
 }

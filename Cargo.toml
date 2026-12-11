@@ -78,6 +78,8 @@ version = "0"
 [workspace.dependencies.addr]
 version = "0.15.6"
 default-features = false
+# the public suffix list is required for `Domain::root()` to be correct
+features = ["psl"]
 
 [workspace.dependencies.axum]
 version = "0.8.9"
