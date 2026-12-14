@@ -215,6 +215,9 @@ impl DeviceTarget {
                     // services can place files (e.g. update locks) that
                     // helios reads from the host side. Overrides any
                     // user-declared mount at the same target.
+                    // `svc_name` is used as a single path component: the target
+                    // state parser only produces `ServiceName`s, which cannot be
+                    // empty, absolute, `.`/`..` or contain separators.
                     svc.config.volumes.retain(|m| m.target() != "/tmp/balena");
                     svc.config.volumes.insert(Mount::Bind {
                         target: "/tmp/balena".to_string(),

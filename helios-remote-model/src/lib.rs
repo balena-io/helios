@@ -18,6 +18,7 @@ mod labels;
 mod network;
 mod requirements;
 mod service;
+mod service_name;
 mod update_strategy;
 mod volume;
 
@@ -26,6 +27,7 @@ pub use duration::{DurationMicros, DurationNanos, DurationSecs};
 pub use labels::*;
 pub use network::*;
 pub use service::*;
+pub use service_name::{InvalidServiceName, ServiceName};
 pub use volume::*;
 
 use helios_util::types as common_types;
@@ -218,7 +220,7 @@ fn parse_app(value: Value) -> Result<App, ParseAppError> {
         ));
     };
 
-    let mut hostapp_svc: Option<(String, Service)> = None;
+    let mut hostapp_svc: Option<(ServiceName, Service)> = None;
     let mut overlays: Vec<HostAppOverlay> = Vec::new();
     for (svc_name, svc) in release.services.into_iter() {
         match svc
@@ -249,7 +251,7 @@ fn parse_app(value: Value) -> Result<App, ParseAppError> {
                     }));
                 };
                 overlays.push(HostAppOverlay {
-                    name: svc_name,
+                    name: svc_name.into(),
                     image: svc.image,
                     runtime,
                 });
@@ -397,7 +399,7 @@ impl<'de> Deserialize<'de> for ReleaseMap {
 
 #[derive(Debug)]
 pub struct Release {
-    pub services: HashMap<String, Service>,
+    pub services: HashMap<ServiceName, Service>,
     pub volumes: HashMap<String, Volume>,
     pub networks: HashMap<String, Network>,
 }
@@ -406,25 +408,25 @@ pub struct Release {
 /// `pid: service:{name}` into a `depends_on` entry on that service, as the engine refuses to start a container
 /// whose namespace target is not running. An explicit entry keeps its condition,
 /// but is made `required` and `restart`.
-fn inject_namespace_depends_on(services: &mut HashMap<String, Service>) -> Result<(), String> {
+fn inject_namespace_depends_on(services: &mut HashMap<ServiceName, Service>) -> Result<(), String> {
     let referenced: Vec<(String, String, &str)> = services
         .iter()
         .flat_map(|(svc_name, svc)| {
             let network = match &svc.composition.network_mode {
                 Some(NetworkMode::Service(dep_name)) => {
-                    Some((svc_name.clone(), dep_name.clone(), "network"))
+                    Some((svc_name.to_string(), dep_name.clone(), "network"))
                 }
                 _ => None,
             };
             let ipc = match &svc.composition.ipc {
                 Some(IpcMode::Service(dep_name)) => {
-                    Some((svc_name.clone(), dep_name.clone(), "IPC"))
+                    Some((svc_name.to_string(), dep_name.clone(), "IPC"))
                 }
                 _ => None,
             };
             let pid = match &svc.composition.pid {
                 Some(PidMode::Service(dep_name)) => {
-                    Some((svc_name.clone(), dep_name.clone(), "PID"))
+                    Some((svc_name.to_string(), dep_name.clone(), "PID"))
                 }
                 _ => None,
             };
@@ -440,7 +442,7 @@ fn inject_namespace_depends_on(services: &mut HashMap<String, Service>) -> Resul
         }
         // a cycle through `depends_on` is reported by the check that follows,
         // but a service that is not in the release has no container to join
-        let Some(dep) = services.get(&dep_name) else {
+        let Some(dep) = services.get(dep_name.as_str()) else {
             return Err(format!(
                 "service '{svc_name}' joins the {namespace} namespace of undefined service '{dep_name}'"
             ));
@@ -451,7 +453,7 @@ fn inject_namespace_depends_on(services: &mut HashMap<String, Service>) -> Resul
                 "service '{svc_name}' joins the IPC namespace of service '{dep_name}', which is not `shareable`"
             ));
         }
-        if let Some(svc) = services.get_mut(&svc_name) {
+        if let Some(svc) = services.get_mut(svc_name.as_str()) {
             // unlike compose, an explicit entry is made `required` and `restart`: the
             // engine cannot start the service without the container and the service
             // holds a reference to it, so their lifecycles are tied regardless of what
@@ -476,10 +478,10 @@ fn inject_namespace_depends_on(services: &mut HashMap<String, Service>) -> Resul
 
 /// Validate the cross-service `depends_on` graph of a release.
 /// Every referenced service must exist and the graph must be acyclic.
-fn validate_depends_on(services: &HashMap<String, Service>) -> Result<(), String> {
+fn validate_depends_on(services: &HashMap<ServiceName, Service>) -> Result<(), String> {
     for (svc_name, svc) in services {
         for dep_name in svc.composition.depends_on.keys() {
-            if !services.contains_key(dep_name) {
+            if !services.contains_key(dep_name.as_str()) {
                 return Err(format!(
                     "service '{svc_name}' depends on undefined service '{dep_name}'"
                 ));
@@ -496,7 +498,7 @@ fn validate_depends_on(services: &HashMap<String, Service>) -> Result<(), String
 
     fn visit<'a>(
         name: &'a str,
-        services: &'a HashMap<String, Service>,
+        services: &'a HashMap<ServiceName, Service>,
         marks: &mut HashMap<&'a str, Mark>,
     ) -> Result<(), String> {
         match marks.get(name) {
@@ -566,7 +568,7 @@ impl<'de> Deserialize<'de> for Release {
         #[derive(Deserialize)]
         struct ReleaseRaw {
             #[serde(default)]
-            services: HashMap<String, Service>,
+            services: HashMap<ServiceName, Service>,
             #[serde(default)]
             volumes: HashMap<String, Volume>,
             #[serde(default)]
@@ -1941,6 +1943,43 @@ mod tests {
         let default_net = &release.networks["default"];
         assert_eq!(default_net.driver, None);
         assert!(default_net.ipam.is_none());
+    }
+
+    #[test]
+    fn test_release_rejects_invalid_service_names() {
+        for name in ["..", ".", "a/b", "/abs", "", "a b", "-x"] {
+            let err = serde_json::from_value::<Release>(json!({
+                "services": {
+                    name: { "id": 1, "image": "ubuntu:latest", "composition": {} }
+                }
+            }))
+            .unwrap_err();
+            assert!(
+                err.to_string().contains("invalid service name"),
+                "{name:?}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_an_app_with_an_invalid_service_name() {
+        for (is_host, name) in [(false, "../web"), (true, "a/b")] {
+            let value = json!({
+                "id": 100, "name": "my-app", "is_host": is_host,
+                "releases": { "rel-1": { "services": {
+                    name: { "id": 101, "image": "ubuntu:latest", "composition": {} }
+                }}}
+            });
+            let Err(ParseAppError::Reject(rejected)) = parse_app(value) else {
+                panic!("expected a rejection for {name:?}")
+            };
+            assert_eq!(rejected.release, Uuid::from("rel-1"));
+            assert!(
+                rejected.reason.contains("invalid service name"),
+                "{name:?}: {}",
+                rejected.reason
+            );
+        }
     }
 
     #[test]
