@@ -1,4 +1,21 @@
 - commits:
+    - subject: Validate service names in the target state
+      hash: fdeff6b46dc72987e65b6cef6332785cd138e08f
+      body: |
+        Add a `ServiceName` type that only deserializes from names matching
+        `^[a-zA-Z0-9][a-zA-Z0-9_.-]*$` and key `Release.services` by it. An app
+        with an invalid service name is rejected.
+      footer:
+        See: https://claude.ai/security/findings/find_01Au7n84eFt9uoRH7Vcb3JWK
+        see: https://claude.ai/security/findings/find_01Au7n84eFt9uoRH7Vcb3JWK
+        Change-type: patch
+        change-type: patch
+      author: Felipe Lalanne
+      nested: []
+  version: 0.33.2
+  title: ""
+  date: 2026-12-14T16:11:32.959Z
+- commits:
     - subject: Use public suffix list when matching registry credentials
       hash: 98b3de3df8f21a43b0986d0954f14f8194a77acc
       body: |
