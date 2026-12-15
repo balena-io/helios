@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use zbus::Connection;
-use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
+use zbus::{ObjectPath, OwnedObjectPath, OwnedVariant, Variant};
 
 #[derive(thiserror::Error, Debug)]
 pub enum Error {
@@ -40,8 +40,8 @@ trait Manager {
         &self,
         name: &str,
         mode: &str,
-        properties: Vec<(&str, Value<'_>)>,
-        aux: Vec<(&str, Vec<(&str, Value<'_>)>)>,
+        properties: Vec<(&str, Variant<'_>)>,
+        aux: Vec<(&str, Vec<(&str, Variant<'_>)>)>,
     ) -> zbus::Result<OwnedObjectPath>;
 
     /// GetUnit method - get the object path for a unit by name
@@ -155,12 +155,12 @@ impl Command {
 }
 
 /// Helper to read a Unit property directly from D-Bus (bypasses zbus cache)
-async fn get_unit_property<T: TryFrom<OwnedValue, Error = zbus::zvariant::Error>>(
+async fn get_unit_property<T: TryFrom<OwnedVariant, Error = zbus::Error>>(
     connection: &Connection,
     unit_path: &ObjectPath<'_>,
     property: &str,
 ) -> Result<T, Error> {
-    let value: OwnedValue = connection
+    let value: OwnedVariant = connection
         .call_method(
             Some("org.freedesktop.systemd1"),
             unit_path,
@@ -172,9 +172,7 @@ async fn get_unit_property<T: TryFrom<OwnedValue, Error = zbus::zvariant::Error>
         .body()
         .deserialize()?;
 
-    let converted = value
-        .try_into()
-        .map_err(|e: zbus::zvariant::Error| zbus::Error::from(e))?;
+    let converted: T = value.try_into()?;
 
     Ok(converted)
 }
@@ -218,21 +216,21 @@ pub async fn run(unit: &str, command: &Command) -> Result<(), Error> {
     let mut argv = vec![command.cmd.clone()];
     argv.extend(command.args.clone());
 
-    let mut properties: Vec<(&str, Value)> = vec![
-        ("Type", Value::new("exec")),
+    let mut properties: Vec<(&str, Variant)> = vec![
+        ("Type", Variant::new("exec")),
         (
             "ExecStart",
-            Value::new(vec![(command.cmd.clone(), argv, false)]),
+            Variant::new(vec![(command.cmd.clone(), argv, false)]),
         ),
-        ("RemainAfterExit", Value::new(false)),
-        ("CollectMode", Value::new("inactive")),
+        ("RemainAfterExit", Variant::new(false)),
+        ("CollectMode", Variant::new("inactive")),
     ];
 
     // Add WorkingDirectory if specified
     if let Some(working_dir) = &command.workdir {
         properties.push((
             "WorkingDirectory",
-            Value::new(working_dir.to_string_lossy().to_string()),
+            Variant::new(working_dir.to_string_lossy().to_string()),
         ));
     }
 
@@ -259,7 +257,7 @@ pub async fn run(unit: &str, command: &Command) -> Result<(), Error> {
 
     // Create proxy for the service (to read exit code later)
     let service_proxy = ServiceProxy::builder(&connection)
-        .path(&unit_path)?
+        .path(&unit_path)
         .build()
         .await?;
 
@@ -481,7 +479,7 @@ pub async fn unit_status(unit: &str) -> Result<UnitStatus, Error> {
     let connection = Connection::system().await?;
     let manager = ManagerProxy::new(&connection).await?;
     let path = manager.load_unit(&format!("{unit}.service")).await?;
-    let unit_proxy = UnitProxy::builder(&connection).path(path)?.build().await?;
+    let unit_proxy = UnitProxy::builder(&connection).path(path).build().await?;
     let (job_id, _) = unit_proxy.job().await?;
     Ok(UnitStatus::derive(
         &unit_proxy.load_state().await?,

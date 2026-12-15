@@ -44,7 +44,14 @@ pub async fn wait_for_report(
     expected_status: &str,
     timeout_secs: u64,
 ) -> Value {
-    wait_for_report_where(app_uuid, release_uuid, expected_status, |_| true, timeout_secs).await
+    wait_for_report_where(
+        app_uuid,
+        release_uuid,
+        expected_status,
+        |_| true,
+        timeout_secs,
+    )
+    .await
 }
 
 /// Like [`wait_for_report`], but only accepts a report whose release value also

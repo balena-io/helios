@@ -50,15 +50,18 @@ macro_rules! duration {
 
 duration!(
     /// Bare int is nanoseconds, as in Engine healthcheck
-    DurationNanos, 1
+    DurationNanos,
+    1
 );
 duration!(
     /// Bare int is seconds, as in `stop_grace_period`
-    DurationSecs, 1_000_000_000
+    DurationSecs,
+    1_000_000_000
 );
 duration!(
     /// Bare int is microseconds, as in `cpu_rt_period` and `cpu_rt_runtime`
-    DurationMicros, 1_000
+    DurationMicros,
+    1_000
 );
 
 #[cfg(test)]

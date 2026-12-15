@@ -13,8 +13,8 @@ const FAILING_OVERLAY_IMAGE: &str = "registry:5000/test-failing-overlay:latest";
 const TEST_KERNEL_ABI_ID: &str = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
 
 use super::common::{
-    HELIOS_URL, MOCK_REMOTE_URL, clear_reports, prune_images, take_reboot_requested,
-    reset_mock_power_state, wait_for_report, wait_for_report_where, wait_for_target_apply,
+    HELIOS_URL, MOCK_REMOTE_URL, clear_reports, prune_images, reset_mock_power_state,
+    take_reboot_requested, wait_for_report, wait_for_report_where, wait_for_target_apply,
 };
 
 async fn build_test_updater_image(docker: &Docker) {
@@ -136,8 +136,7 @@ async fn build_failing_overlay_image(docker: &Docker) {
         ..Default::default()
     };
 
-    let mut stream =
-        docker.push_image("registry:5000/test-failing-overlay", Some(push_opts), None);
+    let mut stream = docker.push_image("registry:5000/test-failing-overlay", Some(push_opts), None);
     while let Some(result) = stream.next().await {
         result.expect("failing overlay image push failed");
     }
@@ -423,9 +422,7 @@ async fn test_remote_poll_hostos_update() {
             .inspect_container(containers[0].id.as_deref().unwrap(), None)
             .await
             .unwrap();
-        let state = inspect
-            .state
-            .expect("overlay container should have state");
+        let state = inspect.state.expect("overlay container should have state");
         assert_eq!(
             state.status,
             Some(ContainerStateStatusEnum::EXITED),
