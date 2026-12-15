@@ -1,7 +1,7 @@
 use super::helpers::*;
 
 use mahler::dag::{Dag, par, seq};
-use serde_json::json;
+use serde_json::{Value, json};
 
 #[test]
 fn it_finds_a_workflow_to_update_the_hostapp_on_a_fresh_device() {
@@ -1384,6 +1384,229 @@ fn it_redeploys_an_overlay_whose_kernel_did_not_boot() {
             "reboot to activate host OS release 'target-release'",
         ),
     );
+}
+
+const OVERLAYS_OFF_REASON: &str =
+    "overlays are off for this boot, host OS release 'target-release' stays as it is";
+
+fn overlay(image: &str, status: &str, runtime: &str) -> Value {
+    json!({
+        "image": format!("registry2.balena-cloud.com/v2/{image}:latest"),
+        "status": status,
+        "runtime": runtime,
+    })
+}
+
+fn overlays_off(release_status: &str, current: Value, target: Value) -> (Value, Value) {
+    let hostapp = json!({
+        "image": "registry2.balena-cloud.com/v2/hostapp@sha256:a111111111111111111111111111111111111111111111111111111111111111",
+        "updater": "bh.cr/balena_os/balenahup",
+        "build": "cde2354",
+    });
+    let mut current_hostapp = hostapp.clone();
+    current_hostapp["install_attempts"] = json!(0);
+
+    (
+        json!({
+            "name": "device-name",
+            "uuid": "my-device-uuid",
+            "host": {
+                "app": "hostapp-uuid",
+                "meta": {
+                    "name": "balenaOS",
+                    "version": "5.7.3",
+                    "build": "cde2354",
+                },
+                "overlays_disabled": true,
+                "releases": {
+                    "target-release": {
+                        "hostapp": current_hostapp,
+                        "status": release_status,
+                        "overlays": current,
+                    }
+                }
+            },
+        }),
+        json!({
+            "name": "device-name",
+            "uuid": "my-device-uuid",
+            "host": {
+                "app": "hostapp-uuid",
+                "releases": {
+                    "target-release": {
+                        "hostapp": hostapp,
+                        "status": "running",
+                        "overlays": target,
+                    }
+                }
+            },
+        }),
+    )
+}
+
+#[test]
+fn it_holds_a_release_with_a_stale_overlay_while_the_overlays_are_off() {
+    init_tracing();
+    let (current, target) = overlays_off(
+        "running",
+        json!({ "kernel-modules": overlay("kernel", "stale", "extension") }),
+        json!({ "kernel-modules": overlay("kernel", "active", "extension") }),
+    );
+    assert_aborted(current, target, OVERLAYS_OFF_REASON);
+}
+
+#[test]
+fn it_holds_a_created_release_with_a_stale_overlay_while_the_overlays_are_off() {
+    init_tracing();
+    let (current, target) = overlays_off(
+        "created",
+        json!({ "kernel-modules": overlay("kernel", "stale", "extension") }),
+        json!({ "kernel-modules": overlay("kernel", "active", "extension") }),
+    );
+    assert_aborted(current, target, OVERLAYS_OFF_REASON);
+}
+
+#[test]
+fn it_plans_other_work_while_the_overlays_are_off() {
+    init_tracing();
+    let (current, mut target) = overlays_off(
+        "created",
+        json!({ "kernel-modules": overlay("kernel", "stale", "extension") }),
+        json!({ "kernel-modules": overlay("kernel", "active", "extension") }),
+    );
+    target["name"] = json!("new-name");
+    assert_workflow(current, target, seq!("update device name"));
+}
+
+#[test]
+fn it_applies_a_pending_removal_while_the_overlays_are_off() {
+    init_tracing();
+    let (mut current, target) = overlays_off(
+        "running",
+        json!({ "kernel-modules": overlay("kernel", "stale", "extension") }),
+        json!({ "kernel-modules": overlay("kernel", "active", "extension") }),
+    );
+    current["host"]["pending_reboot"] = json!(true);
+    assert_workflow(current, target, seq!("reboot to apply overlay changes"));
+}
+
+#[test]
+fn it_redeploys_a_stale_overlay_at_a_new_image_while_the_overlays_are_off() {
+    init_tracing();
+    let (current, target) = overlays_off(
+        "running",
+        json!({ "kernel-modules": overlay("kernel", "stale", "extension") }),
+        json!({ "kernel-modules": overlay("fixed-kernel", "active", "extension") }),
+    );
+    assert_workflow(
+        current,
+        target,
+        seq!(
+            "remove overlay 'kernel-modules' for host OS release 'target-release'",
+            "deploy overlay 'kernel-modules' for host OS release 'target-release'",
+            "reboot to activate host OS release 'target-release'",
+        ),
+    );
+}
+
+#[test]
+fn it_redeploys_a_stale_overlay_on_a_new_runtime_while_the_overlays_are_off() {
+    init_tracing();
+    let (current, target) = overlays_off(
+        "running",
+        json!({ "kernel-modules": overlay("kernel", "stale", "runc") }),
+        json!({ "kernel-modules": overlay("kernel", "active", "extension") }),
+    );
+    assert_workflow(
+        current,
+        target,
+        seq!(
+            "remove overlay 'kernel-modules' for host OS release 'target-release'",
+            "deploy overlay 'kernel-modules' for host OS release 'target-release'",
+            "reboot to activate host OS release 'target-release'",
+        ),
+    );
+}
+
+fn assert_deploys_then_reboots(current: Value, target: Value, names: &[&str]) {
+    let plan = plan_tasks(current, target);
+    let reboot = "reboot to activate host OS release 'target-release'";
+    assert_eq!(plan.iter().filter(|t| t.contains("reboot")).count(), 1);
+    assert!(plan.last().is_some_and(|t| t.contains(reboot)), "{plan:?}");
+    for name in names {
+        let deploy = format!("deploy overlay '{name}'");
+        assert!(plan.iter().any(|t| t.contains(&deploy)), "{plan:?}");
+    }
+}
+
+#[test]
+fn it_deploys_an_added_overlay_next_to_a_stale_one_while_the_overlays_are_off() {
+    init_tracing();
+    // Task order follows the overlay name. Test both orders.
+    for added in ["extra-modules", "z-modules"] {
+        let (current, mut target) = overlays_off(
+            "running",
+            json!({ "kernel-modules": overlay("kernel", "stale", "extension") }),
+            json!({ "kernel-modules": overlay("kernel", "active", "extension") }),
+        );
+        target["host"]["releases"]["target-release"]["overlays"][added] =
+            overlay("added", "active", "extension");
+        assert_deploys_then_reboots(current, target, &["kernel-modules", added]);
+    }
+}
+
+#[test]
+fn it_redeploys_one_of_two_stale_overlays_while_the_overlays_are_off() {
+    init_tracing();
+    for fixed in ["extra-modules", "kernel-modules"] {
+        let (current, mut target) = overlays_off(
+            "running",
+            json!({
+                "extra-modules": overlay("extra", "stale", "extension"),
+                "kernel-modules": overlay("kernel", "stale", "extension"),
+            }),
+            json!({
+                "extra-modules": overlay("extra", "active", "extension"),
+                "kernel-modules": overlay("kernel", "active", "extension"),
+            }),
+        );
+        target["host"]["releases"]["target-release"]["overlays"][fixed] =
+            overlay("fixed", "active", "extension");
+        assert_deploys_then_reboots(current, target, &["extra-modules", "kernel-modules"]);
+    }
+}
+
+#[test]
+fn it_removes_one_of_two_stale_overlays_while_the_overlays_are_off() {
+    init_tracing();
+    for dropped in ["extra-modules", "kernel-modules"] {
+        let (current, mut target) = overlays_off(
+            "running",
+            json!({
+                "extra-modules": overlay("extra", "stale", "extension"),
+                "kernel-modules": overlay("kernel", "stale", "extension"),
+            }),
+            json!({
+                "extra-modules": overlay("extra", "active", "extension"),
+                "kernel-modules": overlay("kernel", "active", "extension"),
+            }),
+        );
+        target["host"]["releases"]["target-release"]["overlays"]
+            .as_object_mut()
+            .unwrap()
+            .remove(dropped);
+
+        let plan = plan_tasks(current, target);
+        let remove = format!("remove overlay '{dropped}'");
+        assert!(plan.iter().any(|t| t.contains(&remove)), "{plan:?}");
+        // The plan redeploys each kept overlay that it removes.
+        let count = |verb: &str| plan.iter().filter(|t| t.contains(verb)).count();
+        assert_eq!(
+            count("remove overlay"),
+            count("deploy overlay") + 1,
+            "{plan:?}"
+        );
+    }
 }
 
 #[test]
