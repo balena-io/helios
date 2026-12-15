@@ -1,4 +1,83 @@
 - commits:
+    - subject: Format integration tests
+      hash: 9ad3c48166fc4cbec61dde7920f7af751098531b
+      body: ""
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Felipe Lalanne
+      nested: []
+    - subject: Adapt integration tests to updated dependency APIs
+      hash: 9270a4413d18338652a4fdfdd8d87391eb272a94
+      body: |
+        bollard 0.22 requires inspect_image options.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Felipe Lalanne
+      nested: []
+    - subject: Update integration tests dependencies
+      hash: 33dbdc409028cc8f614b5b69b330b2bb3d2d3572
+      body: |
+        json-patch is kept at 4.2 as mahler 0.28 depends on that version and
+        exposes its types.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Felipe Lalanne
+      nested: []
+    - subject: Fix integration tests manifest warnings
+      hash: 445987e45ef2645f799569a3796a6a1b15307fed
+      body: |
+        Remove unused workspace.package fields.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Felipe Lalanne
+      nested: []
+    - subject: Adapt to updated dependency APIs
+      hash: 6e2bc2fea260f51f425d20a87de1cb43ce92c325
+      body: |
+        Handle the API changes in zbus 6 (proxy feature, infallible builder
+        path, renamed variant types) and bollard 0.22 (inspect_image options,
+        STOPPED container status).
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Felipe Lalanne
+      nested: []
+    - subject: Update dependencies
+      hash: 3d6b2600fd6845e0d2b34303bedd2a84fc5757b3
+      body: |
+        json-patch is kept at 4.2 as mahler 0.28 depends on that version and
+        exposes its types.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Felipe Lalanne
+      nested: []
+    - subject: Format duration.rs
+      hash: 23a2a84095b359bd06153242e58a1a8338a07a6c
+      body: ""
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Felipe Lalanne
+      nested: []
+    - subject: Fix cargo build manifest warnings
+      hash: 553ecc066960566d2e7f76a07eed4a7c07e20ba3
+      body: |
+        Remove unused workspace.package fields (description, readme) and the
+        homepage field, which is redundant with repository.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Felipe Lalanne
+      nested: []
+  version: 0.33.3
+  title: ""
+  date: 2026-12-15T16:18:45.851Z
+- commits:
     - subject: Validate service names in the target state
       hash: fdeff6b46dc72987e65b6cef6332785cd138e08f
       body: |
