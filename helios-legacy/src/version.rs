@@ -4,6 +4,7 @@ use tracing::instrument;
 use crate::util::http::Uri;
 use crate::util::types::ApiKey;
 
+use super::client;
 use super::error::UpstreamError;
 
 #[derive(Debug, Deserialize)]
@@ -19,7 +20,7 @@ pub async fn version(
 ) -> Result<String, UpstreamError> {
     let url = Uri::from_parts(legacy_api_endpoint, "/v2/version", None)?.to_string();
 
-    let response = reqwest::Client::new()
+    let response = client::build()
         .get(&url)
         .header("Authorization", format!("Bearer {legacy_api_key}"))
         .send()
