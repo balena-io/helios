@@ -194,7 +194,7 @@ fn fetch_apps_images(
                         service_needs_image_download(&device, app_uuid, rel_uuid, svc_name, t_svc)?;
                     // under kill-then-download, the pull waits for the service it
                     // replaces to be removed
-                    let waits_for_kill = t_svc.config.update_strategy().kills_before_download()
+                    let waits_for_kill = t_svc.update_strategy.kills_before_download()
                         && find_installed_service(&device, app_uuid, rel_uuid, svc_name).is_some();
                     (!waits_for_kill).then_some(image)
                 })
@@ -784,6 +784,7 @@ fn create_service(maybe_svc: View<Option<Service>>, Target(tgt): Target<Service>
         image,
         config,
         depends_on,
+        update_strategy,
         ..
     } = tgt;
     maybe_svc.create(Service {
@@ -794,6 +795,7 @@ fn create_service(maybe_svc: View<Option<Service>>, Target(tgt): Target<Service>
         oci: None,
         config,
         depends_on,
+        update_strategy,
         contract: None,
     })
 }
@@ -1589,7 +1591,7 @@ fn uninstall_service_when_requirements_are_met(
     // could free networks/volumes that pending installs depend on. A service
     // killed before the download can't wait for it.
     let kills_first =
-        future.is_some_and(|(_, t_svc)| t_svc.config.update_strategy().kills_before_download());
+        future.is_some_and(|(_, t_svc)| t_svc.update_strategy.kills_before_download());
     if !kills_first && any_images_are_pending_download(&device, &t_device, &app_uuid, &rel_uuid) {
         return Vec::new();
     }
@@ -1633,9 +1635,7 @@ fn uninstall_service_when_requirements_are_met(
 
     // the old image goes before the new one is pulled, which waits for this
     // service to be removed
-    let strategy = future
-        .map_or(&svc.config, |(_, t_svc)| &t_svc.config)
-        .update_strategy();
+    let strategy = future.map_or(svc.update_strategy, |(_, t_svc)| t_svc.update_strategy);
     if strategy == UpdateStrategy::DeleteThenDownload
         && let ImageRef::Uri(image) = &svc.image
     {
@@ -1659,7 +1659,7 @@ fn uninstall_service_for_handover(
     else {
         return Vec::new();
     };
-    let UpdateStrategy::HandOver { timeout } = t_svc.config.update_strategy() else {
+    let UpdateStrategy::HandOver { timeout } = t_svc.update_strategy else {
         return Vec::new();
     };
     if !hands_over(

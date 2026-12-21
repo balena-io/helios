@@ -1,16 +1,16 @@
+use std::collections::HashMap;
 use std::time::Duration;
 
-use super::ServiceConfig;
+use mahler::state::State;
+use serde::{Deserialize, Serialize};
 
-const LABEL_UPDATE_STRATEGY: &str = "io.balena.update.strategy";
-const LABEL_HANDOVER_TIMEOUT: &str = "io.balena.update.handover-timeout";
+use crate::remote_model::{
+    LABEL_HANDOVER_TIMEOUT, LABEL_UPDATE_STRATEGY, UpdateStrategy as RemoteUpdateStrategy,
+};
 
 /// The file a new service creates in `/tmp/balena` to signal the handover is
 /// complete
 pub const HANDOVER_SIGNAL_FILE: &str = "handover-complete";
-
-/// Used when the handover timeout label is missing, as in the legacy supervisor
-const DEFAULT_HANDOVER_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// How a service is replaced by its counterpart in a new release.
 ///
@@ -24,7 +24,8 @@ const DEFAULT_HANDOVER_TIMEOUT: Duration = Duration::from_secs(60);
 /// otherwise the replacement falls back to download-then-kill.
 ///
 /// See <https://docs.balena.io/learn/deploy/release-strategy/update-strategies>
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
 pub enum UpdateStrategy {
     /// Pull the new image, then stop the old service
     #[default]
@@ -35,7 +36,14 @@ pub enum UpdateStrategy {
     DeleteThenDownload,
     /// Start the new service alongside the old one, and stop the old one once
     /// the new one signals the handover is complete or the timeout passes
-    HandOver { timeout: Duration },
+    HandOver {
+        #[serde(with = "millis")]
+        timeout: Duration,
+    },
+}
+
+impl State for UpdateStrategy {
+    type Target = Self;
 }
 
 impl UpdateStrategy {
@@ -47,83 +55,67 @@ impl UpdateStrategy {
     pub fn is_hand_over(self) -> bool {
         matches!(self, Self::HandOver { .. })
     }
+
+    /// The strategy set by the labels of an existing container. Target labels
+    /// are validated by helios-remote-model, so an invalid value can only come
+    /// from a container helios did not create: an unknown strategy gives the
+    /// default, and an invalid handover timeout the default timeout.
+    pub fn from_labels(labels: &HashMap<String, String>) -> Self {
+        let strategy = labels.get(LABEL_UPDATE_STRATEGY).map(String::as_str);
+        let timeout = labels.get(LABEL_HANDOVER_TIMEOUT).map(String::as_str);
+        RemoteUpdateStrategy::parse(strategy, timeout)
+            .or_else(|_| RemoteUpdateStrategy::parse(strategy, None))
+            .map(Self::from)
+            .unwrap_or_default()
+    }
 }
 
-impl ServiceConfig {
-    /// The update strategy set by the service labels. Target values are
-    /// validated by helios-remote-model; unknown values on existing containers
-    /// fall back to the default, and an invalid handover timeout to its default.
-    pub fn update_strategy(&self) -> UpdateStrategy {
-        match self.labels.get(LABEL_UPDATE_STRATEGY).map(String::as_str) {
-            Some("kill-then-download") => UpdateStrategy::KillThenDownload,
-            Some("delete-then-download") => UpdateStrategy::DeleteThenDownload,
-            Some("hand-over") => UpdateStrategy::HandOver {
-                timeout: self
-                    .labels
-                    .get(LABEL_HANDOVER_TIMEOUT)
-                    .and_then(|ms| ms.parse::<u64>().ok())
-                    .filter(|ms| *ms > 0)
-                    .map(Duration::from_millis)
-                    .unwrap_or(DEFAULT_HANDOVER_TIMEOUT),
-            },
-            _ => UpdateStrategy::DownloadThenKill,
+impl From<RemoteUpdateStrategy> for UpdateStrategy {
+    fn from(value: RemoteUpdateStrategy) -> Self {
+        match value {
+            RemoteUpdateStrategy::DownloadThenKill => Self::DownloadThenKill,
+            RemoteUpdateStrategy::KillThenDownload => Self::KillThenDownload,
+            RemoteUpdateStrategy::DeleteThenDownload => Self::DeleteThenDownload,
+            RemoteUpdateStrategy::HandOver { timeout } => Self::HandOver { timeout },
         }
+    }
+}
+
+mod millis {
+    use std::time::Duration;
+
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(value: &Duration, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u64(value.as_millis() as u64)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
+        u64::deserialize(deserializer).map(Duration::from_millis)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
-    use crate::oci::ContainerConfig;
 
-    fn config_with(labels: &[(&str, &str)]) -> ServiceConfig {
-        ServiceConfig(ContainerConfig {
-            labels: labels
-                .iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
-                .collect(),
-            ..Default::default()
-        })
+    fn labels_with(labels: &[(&str, &str)]) -> HashMap<String, String> {
+        labels
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
     }
 
     #[test]
-    fn reads_the_strategy_from_the_labels() {
-        for (value, expected) in [
-            ("download-then-kill", UpdateStrategy::DownloadThenKill),
-            ("kill-then-download", UpdateStrategy::KillThenDownload),
-            ("delete-then-download", UpdateStrategy::DeleteThenDownload),
-            (
-                "hand-over",
-                UpdateStrategy::HandOver {
-                    timeout: DEFAULT_HANDOVER_TIMEOUT,
-                },
-            ),
-        ] {
-            let config = config_with(&[(LABEL_UPDATE_STRATEGY, value)]);
-            assert_eq!(config.update_strategy(), expected, "label value {value}");
-        }
-    }
-
-    #[test]
-    fn falls_back_to_download_then_kill() {
-        assert_eq!(
-            config_with(&[]).update_strategy(),
-            UpdateStrategy::DownloadThenKill
-        );
-        assert_eq!(
-            config_with(&[(LABEL_UPDATE_STRATEGY, "invalid")]).update_strategy(),
-            UpdateStrategy::DownloadThenKill
-        );
-    }
-
-    #[test]
-    fn reads_the_handover_timeout_in_milliseconds() {
-        let config = config_with(&[
+    fn reads_the_strategy_from_container_labels() {
+        let labels = labels_with(&[
             (LABEL_UPDATE_STRATEGY, "hand-over"),
             (LABEL_HANDOVER_TIMEOUT, "1500"),
         ]);
         assert_eq!(
-            config.update_strategy(),
+            UpdateStrategy::from_labels(&labels),
             UpdateStrategy::HandOver {
                 timeout: Duration::from_millis(1500)
             }
@@ -131,19 +123,50 @@ mod tests {
     }
 
     #[test]
-    fn uses_the_default_handover_timeout_for_invalid_values() {
+    fn an_unknown_container_strategy_gives_the_default() {
+        for labels in [
+            labels_with(&[]),
+            labels_with(&[(LABEL_UPDATE_STRATEGY, "invalid")]),
+        ] {
+            assert_eq!(
+                UpdateStrategy::from_labels(&labels),
+                UpdateStrategy::DownloadThenKill,
+                "labels {labels:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_invalid_container_timeout_gives_the_default_timeout() {
         for value in ["0", "-1", "soon"] {
-            let config = config_with(&[
+            let labels = labels_with(&[
                 (LABEL_UPDATE_STRATEGY, "hand-over"),
                 (LABEL_HANDOVER_TIMEOUT, value),
             ]);
             assert_eq!(
-                config.update_strategy(),
+                UpdateStrategy::from_labels(&labels),
                 UpdateStrategy::HandOver {
-                    timeout: DEFAULT_HANDOVER_TIMEOUT
+                    timeout: Duration::from_secs(60)
                 },
                 "label value {value}"
             );
         }
+    }
+
+    #[test]
+    fn serializes_the_handover_timeout_in_milliseconds() {
+        let strategy = UpdateStrategy::HandOver {
+            timeout: Duration::from_millis(1500),
+        };
+        let value = json!({"hand-over": {"timeout": 1500}});
+        assert_eq!(serde_json::to_value(strategy).unwrap(), value);
+        assert_eq!(
+            serde_json::from_value::<UpdateStrategy>(value).unwrap(),
+            strategy
+        );
+        assert_eq!(
+            serde_json::to_value(UpdateStrategy::KillThenDownload).unwrap(),
+            json!("kill-then-download")
+        );
     }
 }

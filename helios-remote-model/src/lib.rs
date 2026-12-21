@@ -28,6 +28,7 @@ pub use labels::*;
 pub use network::*;
 pub use service::*;
 pub use service_name::{InvalidServiceName, ServiceName};
+pub use update_strategy::{LABEL_HANDOVER_TIMEOUT, LABEL_UPDATE_STRATEGY, UpdateStrategy};
 pub use volume::*;
 
 use helios_util::types as common_types;
@@ -595,7 +596,7 @@ impl<'de> Deserialize<'de> for Release {
             }
 
             features::add_feature_mounts(svc_name, svc).map_err(serde::de::Error::custom)?;
-            update_strategy::validate_update_strategy(svc_name, svc)
+            update_strategy::parse_update_strategy(svc_name, svc)
                 .map_err(serde::de::Error::custom)?;
 
             // Verify each volume-type mount references a volume declared at the release level.

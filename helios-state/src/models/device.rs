@@ -229,7 +229,7 @@ impl DeviceTarget {
 
                     // Tell a service replacing another by handover where to signal
                     // the handover is complete, replacing any value the service sets
-                    if svc.config.update_strategy().is_hand_over() {
+                    if svc.update_strategy.is_hand_over() {
                         svc.config.environment.insert(
                             "BALENA_SERVICE_HANDOVER_COMPLETE_PATH".to_string(),
                             Some(EnvValue::String(format!(
@@ -446,10 +446,11 @@ impl From<RemoteDeviceTarget> for DeviceTarget {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use std::time::Duration;
 
     use super::*;
     use crate::common_types::ApiKey;
-    use crate::models::ServiceTarget;
+    use crate::models::{ServiceTarget, UpdateStrategy};
     use crate::util::http::Uri;
 
     const DEFAULT_HOST_DOCKER_SOCK: &str = "/var/run/docker.sock";
@@ -914,9 +915,22 @@ mod tests {
         );
     }
 
+    fn set_hand_over(target: &mut DeviceTarget) {
+        for app in target.apps.values_mut() {
+            for rel in app.releases.values_mut() {
+                for svc in rel.services.values_mut() {
+                    svc.update_strategy = UpdateStrategy::HandOver {
+                        timeout: Duration::from_secs(60),
+                    };
+                }
+            }
+        }
+    }
+
     #[test]
     fn hand_over_services_get_the_handover_signal_path() {
-        let mut target = target_with_labels(json!({"io.balena.update.strategy": "hand-over"}));
+        let mut target = target_with_labels(json!({}));
+        set_hand_over(&mut target);
         add_context(&mut target);
 
         let signal = Some(EnvValue::String(
@@ -932,9 +946,9 @@ mod tests {
     #[test]
     fn the_handover_signal_path_replaces_a_service_value() {
         let mut target = target_with_config(json!({
-            "labels": {"io.balena.update.strategy": "hand-over"},
             "environment": {"BALENA_SERVICE_HANDOVER_COMPLETE_PATH": "/elsewhere"},
         }));
+        set_hand_over(&mut target);
         add_context(&mut target);
 
         let env = &service_of(&target).config.environment;

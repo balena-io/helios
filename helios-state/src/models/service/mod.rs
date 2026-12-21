@@ -150,6 +150,10 @@ pub struct Service {
     #[mahler(default)]
     pub depends_on: DependsOn,
 
+    /// How the service is replaced by its counterpart in a new release
+    #[mahler(default)]
+    pub update_strategy: UpdateStrategy,
+
     /// The contract the service requires of the device
     ///
     /// XXX: this only exists on the target and is removed on validation.
@@ -165,6 +169,7 @@ impl From<Service> for ServiceTarget {
             config,
             started,
             depends_on,
+            update_strategy,
             ..
         } = svc;
         ServiceTarget {
@@ -173,6 +178,7 @@ impl From<Service> for ServiceTarget {
             config,
             started,
             depends_on,
+            update_strategy,
             contract: None,
         }
     }
@@ -187,7 +193,7 @@ impl From<RemoteServiceTarget> for ServiceTarget {
             environment,
             composition,
             contract,
-            ..
+            update_strategy,
         } = service;
 
         // merge the composition labels with the top level service labels
@@ -321,6 +327,7 @@ impl From<RemoteServiceTarget> for ServiceTarget {
             image: image.into(),
             started: true,
             depends_on,
+            update_strategy: update_strategy.into(),
             contract: contract.map(ServiceContract::from),
             config: ServiceConfig(ContainerConfig {
                 annotations: composition.annotations.into(),
@@ -459,6 +466,10 @@ impl<N> From<LocalContainer<N>> for Service {
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
 
+        // the user labels stay on the container, so the strategy is read
+        // from them as for the target
+        let update_strategy = UpdateStrategy::from_labels(&container.config.labels);
+
         let image = ImageRef::Id(container.image.clone());
         let container_summary = Container::from(&container);
 
@@ -477,6 +488,7 @@ impl<N> From<LocalContainer<N>> for Service {
             started,
             config,
             depends_on,
+            update_strategy,
             contract: None,
         }
     }
