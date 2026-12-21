@@ -12,6 +12,14 @@ fn labels(strategy: &str) -> Value {
     json!({ "io.balena.update.strategy": strategy })
 }
 
+/// The strategy parsed from `labels(strategy)`
+fn update_strategy(strategy: &str) -> Value {
+    match strategy {
+        "hand-over" => json!({ "hand-over": { "timeout": 60_000 } }),
+        other => json!(other),
+    }
+}
+
 /// A service of the old release with a container in the given state
 fn old_service(id: u32, image: &str, strategy: &str, oci: Value) -> Value {
     json!({
@@ -20,6 +28,7 @@ fn old_service(id: u32, image: &str, strategy: &str, oci: Value) -> Value {
         "started": true,
         "oci": oci,
         "config": { "labels": labels(strategy) },
+        "update_strategy": update_strategy(strategy),
     })
 }
 
@@ -29,6 +38,7 @@ fn new_service(id: u32, image: &str, strategy: &str) -> Value {
         "image": image,
         "started": true,
         "config": { "labels": labels(strategy) },
+        "update_strategy": update_strategy(strategy),
     })
 }
 

@@ -533,8 +533,8 @@ pub fn hands_over(
     t_svc: &ServiceTarget,
 ) -> bool {
     t_svc.started
-        && t_svc.config.update_strategy().is_hand_over()
-        && svc.config.update_strategy().is_hand_over()
+        && t_svc.update_strategy.is_hand_over()
+        && svc.update_strategy.is_hand_over()
         && svc
             .oci
             .as_ref()

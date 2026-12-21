@@ -56,6 +56,10 @@ pub struct Service {
 
     #[serde(default, deserialize_with = "deserialize_contract")]
     pub contract: Option<ServiceContract>,
+
+    /// Parsed from the labels when the release is validated
+    #[serde(skip)]
+    pub update_strategy: crate::UpdateStrategy,
 }
 
 /// The contract of a service

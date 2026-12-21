@@ -1,9 +1,11 @@
-//! Validation of the update strategy service labels
+//! The update strategy service labels
+
+use std::time::Duration;
 
 use super::Service;
 
-const LABEL_UPDATE_STRATEGY: &str = "io.balena.update.strategy";
-const LABEL_HANDOVER_TIMEOUT: &str = "io.balena.update.handover-timeout";
+pub const LABEL_UPDATE_STRATEGY: &str = "io.balena.update.strategy";
+pub const LABEL_HANDOVER_TIMEOUT: &str = "io.balena.update.handover-timeout";
 
 const UPDATE_STRATEGIES: [&str; 4] = [
     "download-then-kill",
@@ -12,32 +14,71 @@ const UPDATE_STRATEGIES: [&str; 4] = [
     "hand-over",
 ];
 
+/// Used when the handover timeout label is missing, as in the legacy supervisor
+const DEFAULT_HANDOVER_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How a service is replaced by its counterpart in a new release, set by the
+/// `io.balena.update.strategy` label
+///
+/// See <https://docs.balena.io/learn/deploy/release-strategy/update-strategies>
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UpdateStrategy {
+    #[default]
+    DownloadThenKill,
+    KillThenDownload,
+    DeleteThenDownload,
+    /// `timeout` is set by `io.balena.update.handover-timeout`, in ms
+    HandOver {
+        timeout: Duration,
+    },
+}
+
+impl UpdateStrategy {
+    /// Parse the strategy and handover timeout label values, rejecting an
+    /// unknown strategy or an invalid timeout. Missing labels give the defaults.
+    pub fn parse(strategy: Option<&str>, timeout: Option<&str>) -> Result<Self, String> {
+        let timeout = match timeout {
+            Some(ms) => match ms.parse::<u64>() {
+                Ok(ms) if ms > 0 => Duration::from_millis(ms),
+                _ => {
+                    return Err(format!(
+                        "invalid handover timeout '{ms}', expected a positive number of milliseconds"
+                    ));
+                }
+            },
+            None => DEFAULT_HANDOVER_TIMEOUT,
+        };
+        match strategy {
+            None | Some("download-then-kill") => Ok(Self::DownloadThenKill),
+            Some("kill-then-download") => Ok(Self::KillThenDownload),
+            Some("delete-then-download") => Ok(Self::DeleteThenDownload),
+            Some("hand-over") => Ok(Self::HandOver { timeout }),
+            Some(other) => Err(format!(
+                "unknown update strategy '{other}', expected one of {}",
+                UPDATE_STRATEGIES.join(", ")
+            )),
+        }
+    }
+}
+
 /// The value of a service label. Top level service labels take priority over
 /// the composition labels.
-fn label<'a>(svc: &'a Service, name: &str) -> Option<&'a String> {
+fn label<'a>(svc: &'a Service, name: &str) -> Option<&'a str> {
     svc.labels
         .get(name)
         .or_else(|| svc.composition.labels.get(name))
+        .map(String::as_str)
 }
 
-/// Reject an unknown update strategy or an invalid handover timeout, rather than
-/// silently falling back to the default
-pub(crate) fn validate_update_strategy(svc_name: &str, svc: &Service) -> Result<(), String> {
-    if let Some(strategy) = label(svc, LABEL_UPDATE_STRATEGY)
-        && !UPDATE_STRATEGIES.contains(&strategy.as_str())
-    {
-        return Err(format!(
-            "service '{svc_name}' has unknown update strategy '{strategy}', expected one of {}",
-            UPDATE_STRATEGIES.join(", ")
-        ));
-    }
-    if let Some(timeout) = label(svc, LABEL_HANDOVER_TIMEOUT)
-        && !timeout.parse::<u64>().is_ok_and(|ms| ms > 0)
-    {
-        return Err(format!(
-            "service '{svc_name}' has invalid handover timeout '{timeout}', expected a positive number of milliseconds"
-        ));
-    }
+/// Set the update strategy of the service from its labels, rejecting an unknown
+/// strategy or an invalid handover timeout rather than falling back to the
+/// default
+pub(crate) fn parse_update_strategy(svc_name: &str, svc: &mut Service) -> Result<(), String> {
+    svc.update_strategy = UpdateStrategy::parse(
+        label(svc, LABEL_UPDATE_STRATEGY),
+        label(svc, LABEL_HANDOVER_TIMEOUT),
+    )
+    .map_err(|e| format!("service '{svc_name}' has {e}"))?;
     Ok(())
 }
 
@@ -45,6 +86,7 @@ pub(crate) fn validate_update_strategy(svc_name: &str, svc: &Service) -> Result<
 mod tests {
     use serde_json::{Value, json};
 
+    use super::*;
     use crate::Release;
 
     fn release_with(
@@ -63,14 +105,35 @@ mod tests {
         }))
     }
 
+    fn strategy_of(release: Release) -> UpdateStrategy {
+        release.services["main"].update_strategy
+    }
+
     #[test]
-    fn accepts_known_strategies() {
-        for strategy in super::UPDATE_STRATEGIES {
-            let labels = json!({"io.balena.update.strategy": strategy});
-            release_with(labels.clone(), json!({})).unwrap();
-            release_with(json!({}), labels).unwrap();
+    fn parses_known_strategies() {
+        for (value, expected) in [
+            ("download-then-kill", UpdateStrategy::DownloadThenKill),
+            ("kill-then-download", UpdateStrategy::KillThenDownload),
+            ("delete-then-download", UpdateStrategy::DeleteThenDownload),
+            (
+                "hand-over",
+                UpdateStrategy::HandOver {
+                    timeout: DEFAULT_HANDOVER_TIMEOUT,
+                },
+            ),
+        ] {
+            let labels = json!({"io.balena.update.strategy": value});
+            let release = release_with(labels.clone(), json!({})).unwrap();
+            assert_eq!(strategy_of(release), expected, "label value {value}");
+            let release = release_with(json!({}), labels).unwrap();
+            assert_eq!(strategy_of(release), expected, "label value {value}");
         }
-        release_with(json!({}), json!({})).unwrap();
+    }
+
+    #[test]
+    fn defaults_to_download_then_kill() {
+        let release = release_with(json!({}), json!({})).unwrap();
+        assert_eq!(strategy_of(release), UpdateStrategy::DownloadThenKill);
     }
 
     #[test]
@@ -87,13 +150,18 @@ mod tests {
     }
 
     #[test]
-    fn accepts_a_handover_timeout_in_milliseconds() {
+    fn parses_the_handover_timeout_in_milliseconds() {
         let labels = json!({
             "io.balena.update.strategy": "hand-over",
             "io.balena.update.handover-timeout": "1500",
         });
-        release_with(labels.clone(), json!({})).unwrap();
-        release_with(json!({}), labels).unwrap();
+        let expected = UpdateStrategy::HandOver {
+            timeout: Duration::from_millis(1500),
+        };
+        let release = release_with(labels.clone(), json!({})).unwrap();
+        assert_eq!(strategy_of(release), expected);
+        let release = release_with(json!({}), labels).unwrap();
+        assert_eq!(strategy_of(release), expected);
     }
 
     #[test]
@@ -115,11 +183,12 @@ mod tests {
 
     #[test]
     fn top_level_label_takes_priority() {
-        release_with(
+        let release = release_with(
             json!({"io.balena.update.strategy": "kill-then-download"}),
             json!({"io.balena.update.strategy": "bogus"}),
         )
         .unwrap();
+        assert_eq!(strategy_of(release), UpdateStrategy::KillThenDownload);
         release_with(
             json!({"io.balena.update.strategy": "bogus"}),
             json!({"io.balena.update.strategy": "kill-then-download"}),
