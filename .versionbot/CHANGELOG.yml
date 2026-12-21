@@ -1,4 +1,26 @@
 - commits:
+    - subject: Add timeouts and interrupt handling to legacy Supervisor requests
+      hash: 823acbcfb36da16d3b5ed54a3bdb5b0479c45a37
+      body: |
+        Requests to the legacy Supervisor API now use a shared client with a
+        10s connect timeout and a 30s request timeout, so an unresponsive
+        Supervisor can no longer block startup or an apply indefinitely.
+
+        `trigger_update` and `wait_for_state_settle` now race the full
+        operation, including the update retry back-off, against the interrupt.
+        This lets a new target with `cancel` interrupt a legacy apply that is
+        retrying against a Supervisor returning error responses.
+      footer:
+        See: https://claude.ai/security/findings/find_01CuTnwkTXy764Q3pUbcCvJg
+        see: https://claude.ai/security/findings/find_01CuTnwkTXy764Q3pUbcCvJg
+        Change-type: patch
+        change-type: patch
+      author: Felipe Lalanne
+      nested: []
+  version: 0.33.4
+  title: ""
+  date: 2026-12-21T14:12:21.426Z
+- commits:
     - subject: Format integration tests
       hash: 9ad3c48166fc4cbec61dde7920f7af751098531b
       body: ""
