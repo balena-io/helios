@@ -37,6 +37,19 @@ pub fn kernel_abi() -> io::Result<Option<String>> {
     Ok(parse_kernel_abi(&cmdline))
 }
 
+/// Match substrings, as mobynit does. Keep the two in step.
+///
+/// For example, `systemd.unit=emergency.target` also matches.
+fn parse_overlays_disabled(cmdline: &str) -> bool {
+    cmdline.contains("mobynit.no_overlays") || cmdline.contains("emergency")
+}
+
+/// Read from `/proc/cmdline` whether the overlays are off for this boot.
+pub fn overlays_disabled() -> io::Result<bool> {
+    let cmdline = std::fs::read_to_string("/proc/cmdline")?;
+    Ok(parse_overlays_disabled(&cmdline))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -81,6 +94,28 @@ mod tests {
             parse_kernel_abi("root=UUID=abc balena_kernel_abi= rw\n"),
             None
         );
+    }
+
+    #[test]
+    fn reports_the_overlays_on_for_a_normal_boot() {
+        assert!(!parse_overlays_disabled(
+            "root=UUID=abc balena_kernel_abi=a2a156ea70ff rootwait\n"
+        ));
+    }
+
+    #[test]
+    fn reports_the_overlays_off_for_each_mobynit_option() {
+        assert!(parse_overlays_disabled(
+            "root=UUID=abc mobynit.no_overlays\n"
+        ));
+        assert!(parse_overlays_disabled("root=UUID=abc emergency\n"));
+    }
+
+    #[test]
+    fn matches_a_substring_as_mobynit_does() {
+        assert!(parse_overlays_disabled(
+            "root=UUID=abc systemd.unit=emergency.target\n"
+        ));
     }
 
     #[test]

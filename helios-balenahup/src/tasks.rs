@@ -39,6 +39,29 @@ pub(crate) fn host_is_validating(device: &Device) -> bool {
         .is_some_and(|host| host.host_validating)
 }
 
+/// A redeploy of the same overlays only repeats the recovery boot.
+fn held_with_overlays_off(rel: &HostRelease, tgt: &HostReleaseTarget, device: &Device) -> bool {
+    let overlays_disabled = device
+        .host
+        .as_ref()
+        .is_some_and(|host| host.overlays_disabled);
+
+    overlays_disabled
+        && rel
+            .overlays
+            .values()
+            .any(|ov| ov.status == OverlayStatus::Stale)
+        // The planner retests between tasks. Never hold partial changes.
+        && rel.overlays.len() == tgt.overlays.len()
+        && rel.overlays.iter().all(|(name, ov)| {
+            ov.status != OverlayStatus::Deployed
+                && tgt
+                    .overlays
+                    .get(name)
+                    .is_some_and(|tgt_ov| ov.image == tgt_ov.image && ov.runtime == tgt_ov.runtime)
+        })
+}
+
 /// Wait for the host validation to finish before doing host work.
 ///
 /// The task fails rather than blocking until the window closes, and the
@@ -478,6 +501,7 @@ pub fn reject_unsupported_releases(tgt: &mut HostTarget, runtimes: &[oci::Runtim
 ///
 /// This mirrors the exceptions on `/host/releases/{release_uuid}` below. A
 /// removal they hold back must not hold back the reboot. Keep the two in step.
+/// It omits `held_with_overlays_off`, which never holds a dropped overlay.
 pub(crate) fn overlay_removal_pending(device: &Device, target: &DeviceTarget) -> bool {
     let Some(host) = device.host.as_ref() else {
         return false;
@@ -682,6 +706,21 @@ pub fn with_hostapp_tasks<O>(worker: Worker<O, Uninitialized>) -> Worker<O, Unin
             .with_description(|Args(release_uuid): Args<String>| {
                 format!(
                     "overlay activation failed for host OS release '{release_uuid}', check device"
+                )
+            }),
+        )
+        .exception(
+            "/host/releases/{release_uuid}",
+            exception::update(
+                |rel: View<HostRelease>,
+                 Target(tgt): Target<HostRelease>,
+                 System(device): System<Device>| {
+                    held_with_overlays_off(&rel, &tgt, &device)
+                },
+            )
+            .with_description(|Args(release_uuid): Args<String>| {
+                format!(
+                    "overlays are off for this boot, host OS release '{release_uuid}' stays as it is"
                 )
             }),
         )
