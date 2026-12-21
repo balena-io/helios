@@ -1740,37 +1740,25 @@ fn await_handover(
     })
 }
 
-/// Wait for the handover `signal`, consuming it, and return false if the
+/// Wait for the handover `signal` file, consuming it, and return false if the
 /// timeout passes first.
 ///
-/// As in the legacy supervisor, anything at the path is the signal, and an
-/// error checking for it is retried until the timeout, so the wait always ends.
+/// Removing the file is both the check and the consumption, so an interrupted
+/// wait never leaves a signal half handled. As in the legacy supervisor, an
+/// error other than a missing file is retried until the timeout, so the wait
+/// always ends.
 async fn await_handover_signal(signal: &Path, timeout: Duration) -> bool {
     let watch_signal_fut = async {
-        while !tokio::fs::try_exists(signal).await.unwrap_or(false) {
+        while let Err(e) = tokio::fs::remove_file(signal).await {
+            if e.kind() != io::ErrorKind::NotFound {
+                trace!("failed to remove handover signal {}: {e}", signal.display());
+            }
             tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        if let Err(e) = remove_handover_signal(signal).await {
-            warn!("failed to remove handover signal {}: {e}", signal.display());
         }
     };
     tokio::time::timeout(timeout, watch_signal_fut)
         .await
         .is_ok()
-}
-
-/// Remove the handover `signal`, which a service may have created as a
-/// directory. A missing signal is not an error.
-async fn remove_handover_signal(signal: &Path) -> io::Result<()> {
-    let res = match tokio::fs::symlink_metadata(signal).await {
-        Ok(meta) if meta.is_dir() => tokio::fs::remove_dir_all(signal).await,
-        Ok(_) => tokio::fs::remove_file(signal).await,
-        Err(e) => Err(e),
-    };
-    match res {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        res => res,
-    }
 }
 
 /// Clear any handover signal left in `/tmp/balena` before a service starts,
@@ -1784,7 +1772,10 @@ fn clear_handover_signal(
             .as_ref()
             .expect("host_runtime_dir resource should be available");
         if let Some(dir) = service_runtime_dir(&svc.config, host_runtime_dir) {
-            remove_handover_signal(&dir.join(HANDOVER_SIGNAL_FILE)).await?;
+            match tokio::fs::remove_file(dir.join(HANDOVER_SIGNAL_FILE)).await {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
         }
         Ok(svc)
     })
@@ -2167,12 +2158,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_signal_directory_completes_the_handover_and_is_consumed() {
+    async fn a_signal_directory_does_not_complete_the_handover() {
         let dir = tempfile::tempdir().unwrap();
         let signal = dir.path().join(HANDOVER_SIGNAL_FILE);
-        std::fs::create_dir_all(signal.join("nested")).unwrap();
+        std::fs::create_dir(&signal).unwrap();
 
-        assert!(await_handover_signal(&signal, WAIT).await);
-        assert!(!signal.exists());
+        assert!(!await_handover_signal(&signal, WAIT).await);
+        assert!(signal.is_dir());
     }
 }
