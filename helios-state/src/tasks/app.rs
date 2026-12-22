@@ -860,7 +860,8 @@ fn migrate_service(
 /// - every linked network and volume exists in the current release with
 ///   config matching the target,
 /// - every service in its `depends_on`, including the one whose namespace it
-///   joins, already has a container, and
+///   joins, already has a container, matching its target if the dependency
+///   is `restart: true`, and
 /// - no identically-named service in another release could be migrated
 ///   here instead (that path is handled by `uninstall_service_when_requirements_are_met`).
 fn install_service_when_requirements_are_met(
@@ -915,10 +916,23 @@ fn install_service_when_requirements_are_met(
     // (network_mode, pid, ipc): the engine resolves a service
     // reference to a container id at create, but only if that container already
     // exists, so a later rename of the dependency leaves the reference intact.
-    let dependencies_created = tgt.depends_on.keys().all(|dep_name| {
-        release
+    // A `restart: true` dependency must also match its target, as its container
+    // is otherwise about to be replaced, taking the referenced namespace with it.
+    let dependencies_created = tgt.depends_on.iter().all(|(dep_name, cond)| {
+        let Some(dep) = release
             .and_then(|r| r.services.get(dep_name))
-            .is_some_and(|dep| dep.oci.is_some())
+            .filter(|dep| dep.oci.is_some())
+        else {
+            return false;
+        };
+        !cond.restart
+            || t_release
+                .and_then(|r| r.services.get(dep_name))
+                .is_some_and(|t_dep| {
+                    dep.image.is_same_artifact(&t_dep.image)
+                        && dep.config == t_dep.config
+                        && dep.depends_on == t_dep.depends_on
+                })
     });
 
     let networks_ready = tgt.config.networks.keys().all(network_ready);
