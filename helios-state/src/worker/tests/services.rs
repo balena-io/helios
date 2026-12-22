@@ -1638,3 +1638,64 @@ fn it_finds_a_workflow_to_recreate_a_service_when_only_its_dependencies_change()
         ) + seq!("release locks for app with uuid 'my-app-uuid'"),
     );
 }
+
+#[test]
+fn it_recreates_an_ipc_dependent_after_its_dependency_on_an_env_var_change() {
+    init_tracing();
+    // 'sidecar' joins the IPC namespace of 'web', which the target parser turns
+    // into a `restart: true` dependency. An app wide variable changes both, so
+    // 'sidecar' must only be created once the new 'web' container exists,
+    // otherwise it would join the namespace of the container being replaced
+    let services = |value: &str| {
+        json!({
+            "web": {
+                "id": 1,
+                "image": "alpine:latest",
+                "started": true,
+                "config": {"ipc": "shareable", "environment": {"FOO": value}},
+            },
+            "sidecar": {
+                "id": 2,
+                "image": "alpine:latest",
+                "started": true,
+                "config": {"ipc": "service:web", "environment": {"FOO": value}},
+                "depends_on": {
+                    "web": {"condition": "service_started", "restart": true, "required": true}
+                },
+            },
+        })
+    };
+    let mut current = services("one");
+    current["web"]["oci"] = running_container("web_my-release-uuid");
+    current["sidecar"]["oci"] = running_container("sidecar_my-release-uuid");
+    assert_workflow(
+        json!({
+            "uuid": "my-device-uuid",
+            "apps": {"my-app-uuid": {"id": 1, "name": "my-app", "releases": {
+                "my-release-uuid": {"installed": true, "services": current}
+            }}},
+            "images": {"alpine:latest": {"config": {}, "download_progress": 100, "oci_id": "111"}},
+        }),
+        json!({
+            "uuid": "my-device-uuid",
+            "apps": {"my-app-uuid": {"id": 1, "name": "my-app", "releases": {
+                "my-release-uuid": {"installed": true, "services": services("two")}
+            }}},
+        }),
+        release_update(
+            "my-release-uuid",
+            "my-app-uuid",
+            seq!(
+                "take locks for app with uuid 'my-app-uuid'",
+                "stop service 'sidecar' for release 'my-release-uuid'",
+                "remove container for service 'sidecar' for release 'my-release-uuid'",
+                "stop service 'web' for release 'my-release-uuid'",
+                "remove container for service 'web' for release 'my-release-uuid'",
+                "install service 'web' for release 'my-release-uuid'",
+            ) + par!(
+                "install service 'sidecar' for release 'my-release-uuid'",
+                "start service 'web' for release 'my-release-uuid'",
+            ) + seq!("start service 'sidecar' for release 'my-release-uuid'"),
+        ) + seq!("release locks for app with uuid 'my-app-uuid'"),
+    );
+}
