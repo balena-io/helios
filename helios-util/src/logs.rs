@@ -1,58 +1,31 @@
 use mahler::json::Operation;
 
-static SENSITIVE_KEYWORDS: &[&str] = &[
-    "auth", "card", "cert", "cookie", "cred", "cvv", "cvc", "e-mail", "e_mail", "email", "key",
-    "pass", "phone", "pin", "private", "secret", "session", "ssn", "token", "bearer", "salt",
-    "hash",
-];
-
-fn mask_uri_password(value: &mut serde_json::Value) {
-    let Some(s) = value.as_str() else { return };
-    let Ok(uri) = s.parse::<axum::http::Uri>() else {
-        return;
-    };
-    let Some(authority) = uri.authority() else {
-        return;
-    };
-    let authority_str = authority.as_str();
-    let Some(at_pos) = authority_str.find('@') else {
-        return;
-    };
-    let userinfo = &authority_str[..at_pos];
-    let Some(colon_pos) = userinfo.find(':') else {
-        return;
-    };
-    let user = &userinfo[..colon_pos];
-    let host = &authority_str[at_pos + 1..];
-    let scheme = uri.scheme_str().unwrap_or_default();
-    let path_and_query = uri
-        .path_and_query()
-        .map(|pq| pq.as_str())
-        .unwrap_or_default();
-    let masked = format!("{scheme}://{user}:***@{host}{path_and_query}");
-    *value = serde_json::Value::String(masked);
-}
-
-fn mask_if_sensitive(key: &str, value: &mut serde_json::Value) {
-    let lower = key.to_lowercase();
-    if SENSITIVE_KEYWORDS.iter().any(|word| lower.contains(word)) {
-        *value = serde_json::Value::String("***".to_string());
-    } else {
-        mask_uri_password(value);
-    }
-}
-
-fn mask_object(key: &str, value: &mut serde_json::Value) {
-    if key == "environment"
-        && let Some(env_vars) = value.as_object_mut()
-    {
-        for (key, value) in env_vars {
-            mask_if_sensitive(key, value)
+/// Mask `value` if it is a variable, or every variable under it
+///
+/// Variables are the members of an `environment` object with no object
+/// members. Their values are masked whatever their name, as any of them may
+/// carry sensitive data, and their names are kept. A map entry that happens to be
+/// named `environment`, e.g. a service, network or volume, has an object
+/// member (its `config`), so its own members are left as is and traversal goes
+/// on below it. Array items are visited under the key of the array.
+fn mask_value(key: &str, is_variable: bool, value: &mut serde_json::Value) {
+    let is_environment = key == "environment"
+        && value
+            .as_object()
+            .is_some_and(|obj| !obj.values().any(serde_json::Value::is_object));
+    match value {
+        serde_json::Value::Object(obj) => {
+            for (child_key, child) in obj {
+                mask_value(child_key, is_environment, child)
+            }
         }
-    } else if let Some(obj) = value.as_object_mut() {
-        for (key, value) in obj {
-            mask_object(key, value)
+        serde_json::Value::Array(items) => {
+            for item in items {
+                mask_value(key, is_variable, item)
+            }
         }
+        _ if is_variable => *value = serde_json::Value::String("***".to_string()),
+        _ => {}
     }
 }
 
@@ -69,19 +42,16 @@ pub fn mask_sensitive_data(mut operation: Operation) -> Operation {
         Operation::Delete { .. } => return operation,
     };
 
+    // The path cannot tell an environment object from a map entry named
+    // `environment`, so a value directly below any such key is masked
     let pointer = path.as_ref();
     let last = pointer.last();
-    let parent_token = pointer.parent().and_then(|p| p.last());
-
-    // if the component parent is "environment", then mask the value if sensitive
-    if let Some(key) = last.as_ref()
-        && let Some(parent) = parent_token
-        && parent.encoded() == "environment"
-    {
-        mask_if_sensitive(key.encoded(), value);
-    } else if let Some(var_name) = last.as_ref() {
-        mask_object(var_name.encoded(), value)
-    }
+    let parent = pointer.parent().and_then(|p| p.last());
+    mask_value(
+        last.as_ref().map(|t| t.encoded()).unwrap_or_default(),
+        parent.is_some_and(|t| t.encoded() == "environment"),
+        value,
+    );
 
     operation
 }
@@ -99,6 +69,13 @@ mod tests {
         }
     }
 
+    fn masked(op: Operation) -> Value {
+        match mask_sensitive_data(op) {
+            Operation::Create { value, .. } | Operation::Update { value, .. } => value,
+            Operation::Delete { .. } => panic!("expected Create or Update"),
+        }
+    }
+
     fn update_op(path: &'static str, value: Value) -> Operation {
         Operation::Update {
             path: Path::from_static(path),
@@ -107,7 +84,7 @@ mod tests {
     }
 
     #[test]
-    fn masks_token_in_environment_object() {
+    fn masks_every_variable_in_environment_object() {
         let op = create_op(
             "/services/myapp",
             json!({
@@ -125,7 +102,7 @@ mod tests {
         };
         assert_eq!(value["environment"]["API_TOKEN"], "***");
         assert_eq!(value["environment"]["DATABASE_PASSWORD"], "***");
-        assert_eq!(value["environment"]["APP_NAME"], "myapp");
+        assert_eq!(value["environment"]["APP_NAME"], "***");
     }
 
     #[test]
@@ -136,16 +113,6 @@ mod tests {
             panic!("expected Create");
         };
         assert_eq!(value, json!("***"));
-    }
-
-    #[test]
-    fn does_not_mask_non_sensitive_direct_env_var() {
-        let op = create_op("/services/myapp/environment/PORT", json!("8080"));
-        let result = mask_sensitive_data(op);
-        let Operation::Create { value, .. } = result else {
-            panic!("expected Create");
-        };
-        assert_eq!(value, json!("8080"));
     }
 
     #[test]
@@ -166,7 +133,27 @@ mod tests {
             panic!("expected Update");
         };
         assert_eq!(value["my-service"]["environment"]["AUTH_HEADER"], "***");
-        assert_eq!(value["my-service"]["environment"]["LOG_LEVEL"], "debug");
+        assert_eq!(value["my-service"]["environment"]["LOG_LEVEL"], "***");
+    }
+
+    #[test]
+    fn masks_environment_objects_inside_arrays() {
+        let value = masked(update_op(
+            "/services",
+            json!([
+                { "config": { "environment": { "API_TOKEN": "t1", "PORT": "80" } } },
+                [{ "environment": { "DB_PASSWORD": "p1" } }]
+            ]),
+        ));
+        assert_eq!(value[0]["config"]["environment"]["API_TOKEN"], "***");
+        assert_eq!(value[0]["config"]["environment"]["PORT"], "***");
+        assert_eq!(value[1][0]["environment"]["DB_PASSWORD"], "***");
+
+        let value = masked(create_op(
+            "/apps/a1",
+            json!({ "services": [{ "environment": { "SECRET": "s1" } }] }),
+        ));
+        assert_eq!(value["services"][0]["environment"]["SECRET"], "***");
     }
 
     #[test]
@@ -176,93 +163,6 @@ mod tests {
         };
         let result = mask_sensitive_data(op.clone());
         assert_eq!(result, op);
-    }
-
-    #[test]
-    fn masks_all_sensitive_keywords() {
-        for keyword in SENSITIVE_KEYWORDS {
-            let var_name = format!("MY_{}", keyword.to_uppercase());
-            let path = format!("/services/my-svc/environment/{var_name}");
-            // Use Path::new via the PatchOperation conversion to handle dynamic paths
-            let op = Operation::Create {
-                path: Path::from_static(Box::leak(path.into_boxed_str())),
-                value: json!("sensitive_value"),
-            };
-            let result = mask_sensitive_data(op);
-            let Operation::Create { value, .. } = result else {
-                panic!("expected Create");
-            };
-            assert_eq!(value, json!("***"), "keyword '{keyword}' should be masked");
-        }
-    }
-
-    #[test]
-    fn case_insensitive_masking() {
-        let op = create_op(
-            "/services/my-svc",
-            json!({
-                "environment": {
-                    "Api_Token": "val1",
-                    "DATABASE_PASSWORD": "val2",
-                    "my_secret_var": "val3"
-                }
-            }),
-        );
-        let result = mask_sensitive_data(op);
-        let Operation::Create { value, .. } = result else {
-            panic!("expected Create");
-        };
-        assert_eq!(value["environment"]["Api_Token"], "***");
-        assert_eq!(value["environment"]["DATABASE_PASSWORD"], "***");
-        assert_eq!(value["environment"]["my_secret_var"], "***");
-    }
-
-    #[test]
-    fn masks_uri_password_in_environment_value() {
-        let op = create_op(
-            "/services/myapp",
-            json!({
-                "environment": {
-                    "DATABASE_URL": "postgres://admin:s3cret@db.example.com:5432/mydb",
-                    "REDIS_URL": "redis://user:hunter2@redis.local/0",
-                    "API_ENDPOINT": "https://api.example.com/v1",
-                    "PLAIN_VAR": "no-uri-here"
-                }
-            }),
-        );
-        let result = mask_sensitive_data(op);
-        let Operation::Create { value, .. } = result else {
-            panic!("expected Create");
-        };
-        assert_eq!(
-            value["environment"]["DATABASE_URL"],
-            "postgres://admin:***@db.example.com:5432/mydb"
-        );
-        assert_eq!(
-            value["environment"]["REDIS_URL"],
-            "redis://user:***@redis.local/0"
-        );
-        assert_eq!(
-            value["environment"]["API_ENDPOINT"],
-            "https://api.example.com/v1"
-        );
-        assert_eq!(value["environment"]["PLAIN_VAR"], "no-uri-here");
-    }
-
-    #[test]
-    fn masks_uri_password_in_direct_env_path() {
-        let op = create_op(
-            "/services/myapp/environment/DATABASE_URL",
-            json!("postgres://admin:s3cret@db.example.com:5432/mydb"),
-        );
-        let result = mask_sensitive_data(op);
-        let Operation::Create { value, .. } = result else {
-            panic!("expected Create");
-        };
-        assert_eq!(
-            value,
-            json!("postgres://admin:***@db.example.com:5432/mydb")
-        );
     }
 
     #[test]
@@ -280,5 +180,56 @@ mod tests {
             panic!("expected Create");
         };
         assert_eq!(value["labels"]["API_TOKEN"], "not_masked");
+    }
+
+    #[test]
+    fn service_named_environment_does_not_hide_its_environment() {
+        let service = json!({
+            "image": "registry.io/app:latest",
+            "config": {
+                "environment": {
+                    "BALENA_API_KEY": "device-key",
+                    "DATABASE_URL": "postgres://admin:s3cret@db/mydb",
+                    "PORT": "8080"
+                }
+            }
+        });
+        let assert_masked = |env: &Value| {
+            assert_eq!(env["BALENA_API_KEY"], "***");
+            assert_eq!(env["DATABASE_URL"], "***");
+            assert_eq!(env["PORT"], "***");
+        };
+
+        let value = masked(create_op("/services/environment", service.clone()));
+        assert_eq!(value["image"], "registry.io/app:latest");
+        assert_masked(&value["config"]["environment"]);
+
+        let value = masked(update_op(
+            "/services/environment/config",
+            service["config"].clone(),
+        ));
+        assert_masked(&value["environment"]);
+
+        // the root path, with the service nested at app and release level
+        let value = masked(create_op(
+            "",
+            json!({ "apps": { "a1": { "releases": { "r1": {
+                "services": { "environment": service },
+                "networks": { "environment": { "oci_name": "a1_environment", "config": {} } },
+                "volumes": { "environment": { "oci_name": "a1_environment", "config": {} } }
+            } } } } }),
+        ));
+        let release = &value["apps"]["a1"]["releases"]["r1"];
+        assert_eq!(
+            release["networks"]["environment"]["oci_name"],
+            "a1_environment"
+        );
+        assert_eq!(
+            release["volumes"]["environment"]["oci_name"],
+            "a1_environment"
+        );
+        let value = &release["services"]["environment"];
+        assert_eq!(value["image"], "registry.io/app:latest");
+        assert_masked(&value["config"]["environment"]);
     }
 }
